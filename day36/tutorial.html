@@ -1,7 +1,75 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>模拟 A · 交付与排障 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="36" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 36　/　WEEK 6　·　120 分钟　·　kind</div><h1>模拟 A · 交付与排障</h1><p>在两小时内，你能独立交付多少项可验证的结果？</p></div><div class="bar"><b>今天要交付的作品</b><a href="lab.html">进入实验 →</a></div><p>交付成绩单、每题耗时和三个没有证据支持的猜测。</p>
-<section><h2>01　先讲给一个新手听</h2><p>间隔回忆 · 不翻笔记，先讲清<a href="../day29/tutorial.html">第 29 天「Pending 与镜像拉取失败」</a>的一个关键机制。</p><p>在两小时内，你能独立交付多少项可验证的结果？ 用不超过三句话预测结果。先指出谁在做决定，再指出在哪里能看到证据。</p><label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>02　拆开机制</h2><p>准备空白 d36，按下方试卷操作。前 5 分钟通读，接下来的 90 分钟先做有把握的题，最后 25 分钟回查。只看官方允许的资料，记录每题用时。若使用 Killer.sh，另选独立时段，避免同时跑两张卷。</p><div class="call">每次检查时先脱离题目，用一句话说清谁依赖什么。若说不清对应的 Kubernetes 对象，先跳过并记下卡点。</div><h3>用一个反例检验解释</h3><p>交卷时哪些结果最值得复查？</p><details><summary>我已回答，核对推理</summary>上下文、名字空间、资源名、可用副本和客户请求。</details></section>
-<section><small>案例推演</small><h3>模拟 A 的时间预算</h3><p>例如一题 8 分，已经用了 9 分钟并且没有新的诊断信息。记录当前对象和下一条命令，先做能确定拿分的题。回头时不要从零重复排查。</p><p><b>最后五分钟应优先核实什么？</b></p><details><summary>展开推演结果</summary>目标上下文、名字空间、文件路径，以及未确认成功的高分变更。</details></section>
-<section><h2>03　找出解释里的空白</h2><p>用计时器完成 A 卷。下面的参考命令只在交卷后展开，覆盖关键工作负载；逐题验收见评分卡。</p><label>哪一步还讲不清？我准备用什么现象验证？<textarea aria-label="哪一步还讲不清？我准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><a class="btn" href="lab.html">动手验证 →</a></p></section>
-<section><h2>04　带着问题阅读</h2><p>先查 <a href="https://kubernetes.io/docs/reference/kubectl/quick-reference/">Kubernetes 官方主题文档</a>，再读 <a href="https://docs.linuxfoundation.org/tc-docs/certification/certification-resources-allowed">允许查阅的资料</a>。只摘录能改变你第一版解释的条件。</p><p>通过这套卷能保证通过正式考试吗？</p><details><summary>查看提示</summary>不能。题目为原创训练，难度和计分与真实考试没有换算关系。</details></section><p id="notice" class="tip"></p></main><footer><a href="../day35/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day37/tutorial.html">下一天 →</a></footer></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>模拟 A · 交付与排障 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"><script defer src="../assets/exam.js"></script></head>
+<body data-day="36" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 36　/　WEEK 6　·　120 分钟　·　kind</div><h1>模拟 A · 交付与排障</h1><p>在两小时内，你能独立交付多少项可验证的结果？</p></div><div class="pill"><a href="#part1">01 今天要解决什么问题</a><a href="#part2">02 先看整体过程</a><a href="#part3">03 逐个拆开讲</a><a href="#part4">04 案例推演</a><a href="#part5">05 动手实验</a><a href="#part6">06 改变一个条件</a><a href="#part7">07 速查与排障</a><a href="#part8">08 课后测试</a></div>
+<section id="part1"><h2>第一部分　今天要解决什么问题？</h2><p>前五周你已经能按章节部署网页、配置权限、排查网络。</p><p>现在把标题都拿掉，只给你一个交付目标：两个小时后，一个同事要接手你的集群。</p><p>他只读最后的资源和文件，不看你曾经输入过哪些命令。</p><p>你会怎样安排这两个小时？</p>
+<h3>今日学习目标</h3><p>用计时器完成 A 卷。下面的参考命令只在交卷后展开，覆盖关键工作负载；逐题验收见评分卡。</p><div class="call">交付成绩单、每题耗时和三个没有证据支持的猜测。</div>
+<p>合上笔记，先回忆<a href="../day29/tutorial.html">第 29 天</a>的一个问题。两个应用迟迟没有就绪，先读哪一个字段？</p><label>先不要查资料。你会怎样回答开头的问题？<textarea aria-label="先不要查资料。你会怎样回答开头的问题？" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section id="part2"><h2>第二部分　先看整体过程</h2><div class="route"><div>先读目标与计分</div><div>标出依赖</div><div>完成互不阻塞的任务</div><div>从调用方复测</div><div>保存必要输出</div><div>最后检查范围</div></div><p>准备空白 d36，按下方试卷操作。</p><p>前 5 分钟通读，接下来的 90 分钟先做有把握的题，最后 25 分钟回查。</p><p>只看官方允许的资料，记录每题用时。</p><p>若使用 Killer.sh，另选独立时段，避免同时跑两张卷。</p><div class="call">每次检查时先脱离题目，用一句话说清谁依赖什么。若说不清对应的 Kubernetes 对象，先跳过并记下卡点。</div></section>
+<section id="part3"><h2>第三部分　逐个拆开讲</h2><h3>3.1　先算一道时间题</h3><p>本卷共 11 题，若预留 5 分钟读题、25 分钟验收，剩 90 分钟，平均每题约 8 分钟。</p><p>这个平均值用来发现卡点，不能强制每题都花 8 分钟。</p><p>一个两分钟就能完成的查询不需要花十分钟美化，等待镜像期间可以去做没有依赖的对象。</p><p>先记下回来后第一条检查命令。</p><h3>3.2　把题意画成依赖关系</h3><p>“一个应用需要读取配置并允许客户端访问”，其中配置和网络入口可以先写，验证必须等新模板和后端都就绪。</p><p>授权任务往往独立。</p><p>若一条任务要求“仅生成文件”，创建对应真实资源可能超出题面。</p><p>读题时给需要提交的文件、需要保持的对象及需要实际验证的结果分别做记号。</p><h3>3.3　如何给自己诚实评分？</h3><p>用三种证据区分完成程度。</p><p>声明存在，说明你选对了对象。</p><p>控制器反馈正确，说明集群已经做了相应处理。</p><p>真实调用成功，才证明相应使用者能完成动作。</p><p>题面要求禁止操作时还要有负向证据。</p><p>评分卡采用明确的分项分数，未核实的条目先留空，复盘再补做。</p><h3>把刚才的概念放在一起比较</h3><table><thead><tr><th>概念或字段</th><th>用来判断什么</th><th>具体怎么读</th></tr></thead><tbody><tr><td>对象题</td><td>名字与字段准确</td><td>不要让默认命名空间决定最终答案。</td></tr><tr><td>运行题</td><td>能达成预期结果</td><td>记录真实调用来源和返回。</td></tr><tr><td>文件题</td><td>路径与内容都对</td><td>相对路径以本卷工作目录为准。</td></tr><tr><td>权限题</td><td>允许与拒绝都测试</td><td>检查模拟身份及目标范围。</td></tr></tbody></table></section>
+<div class="post-exam"><section id="part4"><h2>第四部分　模拟 A 的时间预算</h2><p>例如一题 8 分，已经用了 9 分钟并且没有新的诊断信息。</p><p>记录当前对象和下一条命令，先做能确定拿分的题。</p><p>回头时不要从零重复排查。</p><samp class="sample">00–05 分钟   通读，核对环境，标记文件题
+05–65 分钟   第一遍，优先确定性高的任务
+65–95 分钟   攻克依赖与故障点
+95–120 分钟  回读目标、文件及运行状态</samp>
+<p><b>思考题　</b>最后五分钟应优先核实什么？</p><details><summary>讲完自己的推理，再看答案</summary>目标上下文、名字空间、文件路径，以及未确认成功的高分变更。</details>
+<label>你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。<textarea aria-label="你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+</div>
+<section id="part5"><h2>第五部分　动手实验</h2><p>用计时器完成 A 卷。下面的参考命令只在交卷后展开，覆盖关键工作负载；逐题验收见评分卡。</p>
+<p><a href="lab.html">打开独立实验手册 →</a>　正文与手册使用同一组资源，选一处执行即可。手册可记录实际输出。</p>
+<p><a class="btn" href="lab.html">进入 120 分钟独立模拟卷 →</a></p><p id="exam-info"></p><div class="call"><b>验收</b>　逐题给分，不按执行命令数量计。低于 80 分优先重做失分最多的两个领域。</div></section>
+<section id="part6"><h2>第六部分　改变一个条件</h2><div class="post-exam"><h3>交卷后怎样定位自己把分丢在哪一层？</h3><p>在现有 d36 做只读抽查。把对象和状态分开记录，再对未通过的任务回到对应天。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get deploy,rs,pods,svc,pvc
+k get events --field-selector type=Warning
+k get role,rolebinding
+ls -l policy.yaml nodes.txt</pre></div><details><summary>先预测，再对照解释</summary><p>检查该卷文件是否真的存在。对象创建成功却功能失败时先查依赖和事件；文件缺失先检查当前工作目录。</p></details></div></section><div class="post-exam"><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>交卷以后，按资源依赖完成 A 卷的第二组任务</h3><p>先确认已经提交成绩。</p><p>下方参考操作供重做时使用，修改前先看是否存在同名对象。</p><p>前面四项可用分步解法复核。</p><p>这里处理定时任务、定向调度、存储和网络文件，最后做一次可逆的错误发布。</p><p>只在本卷空白练习现场运行。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create cronjob tick --image=busybox:1.36 --schedule=&#x27;15 * * * *&#x27; -- date
+k patch cronjob tick -p &#x27;{&quot;spec&quot;:{&quot;concurrencyPolicy&quot;:&quot;Forbid&quot;}}&#x27;
+k run pinned --image=nginx:alpine --overrides=&#x27;{&quot;spec&quot;:{&quot;nodeSelector&quot;:{&quot;kubernetes.io/os&quot;:&quot;linux&quot;}}}&#x27;
+k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: disk}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: standard
+  resources: {requests: {storage: 100Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: reader}
+spec:
+  volumes:
+  - name: storage
+    persistentVolumeClaim: {claimName: disk}
+  containers:
+  - name: app
+    image: busybox:1.36
+    command: [sleep, &quot;3600&quot;]
+    volumeMounts: [{name: storage, mountPath: /data}]
+YAML
+k wait --for=condition=Ready pod/reader pod/pinned --timeout=180s
+k exec reader -- sh -c &#x27;echo ok &gt; /data/result&#x27;
+k exec reader -- cat /data/result
+cat &gt; policy.yaml &lt;&lt;&#x27;YAML&#x27;
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: clients}
+spec:
+  podSelector: {matchLabels: {app: api}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {role: client}}
+    ports: [{protocol: TCP, port: 80}]
+YAML
+k apply --dry-run=server -f policy.yaml</pre></div><small>结果示例</small><samp class="sample">reader 打印 ok；pinned 已就绪；policy.yaml 仅通过预检，没有改变真实通信</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>第 5 题</td><td>15 * * * * 为每个整点过 15 分钟。*/15 则是每隔 15 分钟一次，两者不能互换。</td></tr><tr><td>第 6、7 题</td><td>PVC 使用 100Mi，容器写入的目录是 /data。节点要求放在 Pod 的 spec.nodeSelector，不能只给 Pod 自身贴标签。</td></tr><tr><td>第 8 题</td><td>目标选 app=api，来源选 role=client。策略验收的是文件，这里不对集群实际应用，不需要改原客户端标签。</td></tr><tr><td>第 11 题</td><td>先确认备份、版本与预算。首个控制面升级 kubeadm、plan、apply 后按计划排空与升级节点组件。工作机逐台 drain、upgrade node、更新 kubelet、验证并 uncordon。PDB 阻止时先检查健康副本和容量。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>第 9、10 题怎样同时验证回滚成功以及文件里的 Pod 名仍然有效？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k rollout status deploy/api --timeout=180s
+k set image deploy/api nginx=nginx:cka-bad
+k rollout status deploy/api --timeout=25s
+k describe pods -l app=api &gt; image-events.txt
+k rollout undo deploy/api
+k rollout status deploy/api --timeout=180s
+k get pod -l app=api -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName --no-headers &gt; nodes.txt
+wc -l nodes.txt
+k get deploy api -o jsonpath=&#x27;{.spec.template.spec.containers[0].image}{&quot;\n&quot;}&#x27;</pre></div><p>错误版本超时是预期。</p><p>回滚后若仍有终止中的实例，等稳定再导出，核对三行两列。</p><p>业务还要复查 k exec deploy/api -- printenv MODE、k logs check 和授权正反例。</p><p>错误发布期间保存的事件至少要有一条真实拉取错误。</p></details></section></div>
+<section id="part7"><h2>第七部分　速查与排障</h2><div class="post-exam"><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get rolebinding reader -o yaml</td><td>核对绑定的主体和角色。</td></tr><tr><td>k auth can-i list pods --as=system:serviceaccount:d36:audit</td><td>验证目标身份的正例。</td></tr><tr><td>k auth can-i delete pods --as=system:serviceaccount:d36:audit</td><td>验证反例。</td></tr></tbody></table></div><div class="post-exam"><table><thead><tr><th>观察位置</th><th>参考现象</th><th>下一步</th></tr></thead><tbody><tr><td>复盘第一组交付条件</td><td>api 期望 3，CPU 50m，内存 32Mi</td><td>如果前一题已做对，复盘时不要重复创建。只在空白重做环境里使用这些参考命令。</td></tr><tr><td>复盘入口与配置</td><td>api 对外 8080，后端 80，MODE 引用 theme</td><td>若模板多次更新，先等最后一次完成再读取环境。</td></tr><tr><td>复盘权限题</td><td>主体 d36:audit 已绑定 read</td><td>如果仍然允许删除，查其他绑定，不能仅靠读角色 YAML 下结论。</td></tr><tr><td>复盘最终请求</td><td>响应正文包含 Welcome to nginx!</td><td>若探测创建过早，确认就绪地址后换名重新验证，记录第一次失败的原因。</td></tr></tbody></table></div><p>带着“通过这套卷能保证通过正式考试吗？”阅读 <a href="https://kubernetes.io/docs/reference/kubectl/quick-reference/">Kubernetes 官方主题文档</a>，再查 <a href="https://docs.linuxfoundation.org/tc-docs/certification/certification-resources-allowed">允许查阅的资料</a>。找出一个需要补充到自己解释里的前提。</p><div class="post-exam"><p class="tip"><b>收尾提醒　</b>保留 d36 到 Day 37 复盘结束，导出分数和未完成的题号。</p></div></section>
+<section id="part8"><h2>第八部分　Day 36 课后测试</h2><p>先隐藏答案，逐题讲出理由。只猜中结果的题，隔天换个条件再做一次。</p><div class="post-exam"><details><summary>Q1　交卷时哪些结果最值得复查？</summary><p>上下文、名字空间、资源名、可用副本和客户请求。</p></details><details><summary>Q2　通过这套卷能保证通过正式考试吗？</summary><p>不能。题目为原创训练，难度和计分与真实考试没有换算关系。</p></details><details><summary>Q3　最后五分钟应优先核实什么？</summary><p>目标上下文、名字空间、文件路径，以及未确认成功的高分变更。</p></details><details><summary>Q4　三条任务共用同一个应用，其中一条故障会怎样影响得分？</summary><p>按评分卡逐项核查。仍能验证的字段可以独立计分，需要真实响应的部分不能凭意图给分。</p></details><details><summary>Q5　为什么给所有命令加上 </summary><p>| true 反而容易丢分？|它掩盖失败状态，可能让后续步骤使用错误对象或空变量。预期失败应单独解释且核实具体原因。</p></details></div><div class="post-exam"><div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“我用管理员账号能列出 Pod，审计账号肯定也行。”</b></p><p>交卷后，同桌拿出自己的终端输出证明权限题做完了。你看不到他使用的身份。</p><div class="call">不用提角色对象的名称，向审计同事解释你怎样验证他能看但不能删。</div><details><summary>先讲一遍，再看参考回答</summary><p>权限判断要说清谁、在哪个范围、对哪种资源、做什么操作。管理员列出 Pod 只能证明本人的请求通过。模拟目标身份分别检查允许动作和禁止动作，才能看出是否给多了权限。若报禁止模拟身份，先排查操作者自身的模拟权限。</p></details></div></div><a class="btn" href="lab.html#finish">写下证据与最终解释 →</a></section><p id="notice" class="tip"></p></main><footer><a href="../day35/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day37/tutorial.html">下一天 →</a></footer></body></html>

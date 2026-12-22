@@ -1,7 +1,62 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Service 的三种入口 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="23" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 23　/　WEEK 4　·　90 分钟　·　kind</div><h1>Service 的三种入口</h1><p>客户端访问 8080，应用只监听 80，怎样连接？</p></div><div class="bar"><b>今天要交付的作品</b><a href="lab.html">进入实验 →</a></div><p>为内部 API、开发调试和公网入口分别选择暴露方式并说明限制。</p>
-<section><h2>01　先讲给一个新手听</h2><p>间隔回忆 · 不翻笔记，先讲清<a href="../day16/tutorial.html">第 16 天「初始化控制平面」</a>的一个关键机制。</p><p>客户端访问 8080，应用只监听 80，怎样连接？ 用不超过三句话预测结果。先指出谁在做决定，再指出在哪里能看到证据。</p><label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>02　拆开机制</h2><p>ClusterIP 提供集群内虚拟地址。NodePort 在节点端口增加入口。LoadBalancer 依赖提供外部负载均衡的实现。Service 的 port 面向客户，targetPort 面向后端。EndpointSlice 记录后端地址和就绪条件。</p><div class="call">把入口端口当总机号码，目标端口当分机。kind 的节点在容器中，NodePort 并不自动映射到宿主机 localhost。</div><h3>用一个反例检验解释</h3><p>Service 会帮你把容器内进程改成监听 8080 吗？</p><details><summary>我已回答，核对推理</summary>不会，应用监听由进程配置，targetPort 要与其一致。</details></section>
-<section><small>案例推演</small><h3>三种端口分别是谁的</h3><p>节点入口 31080，Service 端口 8080，容器监听 80。集群内使用 web:8080，节点外部调用者要能到达节点地址的 31080，端点记录的目标则是 80。</p><p><b>容器声明了 containerPort 就会打开监听吗？</b></p><details><summary>展开推演结果</summary>不会，监听由应用进程建立。</details></section>
-<section><h2>03　找出解释里的空白</h2><p>先验证 ClusterIP，再改为 NodePort，最后观察没有负载均衡实现时的状态。</p><label>哪一步还讲不清？我准备用什么现象验证？<textarea aria-label="哪一步还讲不清？我准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><a class="btn" href="lab.html">动手验证 →</a></p></section>
-<section><h2>04　带着问题阅读</h2><p>先查 <a href="https://kubernetes.io/docs/concepts/services-networking/service/">Kubernetes 官方主题文档</a>，再读 <a href="https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/">EndpointSlice</a>。只摘录能改变你第一版解释的条件。</p><p>Service 没有 selector 时一定不可用吗？</p><details><summary>查看提示</summary>可以配合手工维护的 EndpointSlice 指向合适的后端。</details></section><p id="notice" class="tip"></p></main><footer><a href="../day22/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day24/tutorial.html">下一天 →</a></footer></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Service 的三种入口 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="23" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 23　/　WEEK 4　·　90 分钟　·　kind</div><h1>Service 的三种入口</h1><p>客户端访问 8080，应用只监听 80，怎样连接？</p></div><div class="pill"><a href="#part1">01 今天要解决什么问题</a><a href="#part2">02 先看整体过程</a><a href="#part3">03 逐个拆开讲</a><a href="#part4">04 案例推演</a><a href="#part5">05 动手实验</a><a href="#part6">06 改变一个条件</a><a href="#part7">07 速查与排障</a><a href="#part8">08 课后测试</a></div>
+<section id="part1"><h2>第一部分　今天要解决什么问题？</h2><p>你的调用方只接受一个不变的地址。</p><p>新旧版本交替时 Pod IP 却在变化，你不希望每次发布都让对方改配置。</p><p>现在要求集群内部用 web:8080 调用，nginx 保持默认监听 80，以后还想从集群外访问。</p><p>怎样在不改容器的情况下完成三种暴露方式？</p>
+<h3>今日学习目标</h3><p>先验证 ClusterIP，再改为 NodePort，最后观察没有负载均衡实现时的状态。</p><div class="call">为内部 API、开发调试和公网入口分别选择暴露方式并说明限制。</div>
+<p>合上笔记，先回忆<a href="../day16/tutorial.html">第 16 天</a>的一个问题。为什么 init 成功后节点仍可能 NotReady？</p><label>先不要查资料。你会怎样回答开头的问题？<textarea aria-label="先不要查资料。你会怎样回答开头的问题？" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section id="part2"><h2>第二部分　先看整体过程</h2><div class="route"><div>客户端请求服务端口</div><div>数据面选择就绪端点</div><div>映射到目标端口</div><div>进程处理；NodePort 额外在节点提供入口</div></div><p>ClusterIP 提供集群内虚拟地址。</p><p>NodePort 在节点端口增加入口。</p><p>LoadBalancer 依赖提供外部负载均衡的实现。</p><p>Service 的 port 面向客户，targetPort 面向后端。</p><p>EndpointSlice 记录后端地址和就绪条件。</p><div class="call">把入口端口当总机号码，目标端口当分机。kind 的节点在容器中，NodePort 并不自动映射到宿主机 localhost。</div></section>
+<section id="part3"><h2>第三部分　逐个拆开讲</h2><h3>3.1　把三个端口放在同一次请求里</h3><p>假设自动分配的 nodePort 是 31080。</p><p>集群内客户使用 web:8080；能访问节点网络的外部客户可以尝试节点地址加 31080；被选中的 nginx 真正接收的是 80。</p><p>数字相同只是常见巧合。</p><p>若后端声明了命名端口，也可以让 targetPort 引用名字，让不同版本的端口映射更灵活。</p><h3>3.2　Service 怎样知道发往哪里？</h3><p>Service 的选择器在同一名字空间找匹配的实例，EndpointSlice 记录地址、端口和就绪信息，节点的数据面根据这些变化更新规则。</p><p>普通 ClusterIP 是稳定的虚拟入口。</p><p>连续请求可能复用同一连接，看到同一个后端多次响应不能直接断定负载均衡坏了。</p><h3>3.3　为什么 LoadBalancer 一直 pending？</h3><p>API 接受声明和外部地址实际分配是两件事。</p><p>云平台或兼容控制器需要创建外部资源，再写回状态。</p><p>默认 kind 通常没有提供者。</p><p>NodePort 所说的节点 IP 在这里又属于容器网络，宿主机并不会因此自动监听 31080。</p><p>先核对当前网络层，不要随意开放宿主机端口。</p><h3>把刚才的概念放在一起比较</h3><table><thead><tr><th>概念或字段</th><th>用来判断什么</th><th>具体怎么读</th></tr></thead><tbody><tr><td>ClusterIP</td><td>集群内部稳定入口</td><td>先从同空间客户端调用。</td></tr><tr><td>NodePort</td><td>节点地址上的服务端口</td><td>默认分配范围通常为 30000–32767，可重配。</td></tr><tr><td>LoadBalancer</td><td>请求外部负载均衡</td><td>查看 status 和控制器事件。</td></tr><tr><td>targetPort</td><td>真实后端接收端口</td><td>默认省略时常取 port 的值。</td></tr></tbody></table></section>
+<section id="part4"><h2>第四部分　三种端口分别是谁的</h2><p>节点入口 31080，Service 端口 8080，容器监听 80。</p><p>集群内使用 web:8080，节点外部调用者要能到达节点地址的 31080，端点记录的目标则是 80。</p><samp class="sample">集群内 web:8080             → PodIP:80
+节点网 NodeIP:31080         → PodIP:80
+外部地址 ExternalIP:8080    → 后端路径由实现决定</samp>
+<p><b>思考题　</b>容器声明了 containerPort 就会打开监听吗？</p><details><summary>讲完自己的推理，再看答案</summary>不会，监听由应用进程建立。</details>
+<label>你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。<textarea aria-label="你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+
+<section id="part5"><h2>第五部分　动手实验</h2><p>先验证 ClusterIP，再改为 NodePort，最后观察没有负载均衡实现时的状态。</p>
+<p><a href="lab.html">打开独立实验手册 →</a>　正文与手册使用同一组资源，选一处执行即可。手册可记录实际输出。</p>
+<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d23 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d23 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day23&quot;
+cd &quot;$HOME/.cka42/day23&quot;
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><h3 id="step1">实验一　创建两个后端和一个 8080 入口</h3><p>只启动一个 Service，之后原地修改类型，便于控制其他变量。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deploy web --image=nginx:alpine --replicas=2
+k expose deployment web --port=8080 --target-port=80
+k rollout status deploy/web --timeout=180s</pre></div><small>预期现象示例</small><samp class="sample">service/web exposed
+deployment &quot;web&quot; successfully rolled out</samp><h3 id="step2">实验二　用集群内客户取首页</h3><p>wget 的目的端口应写 8080。记录访问结果和当前 ClusterIP。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k run client --image=busybox:1.36 -- sleep 3600
+k wait --for=condition=Ready pod/client --timeout=120s
+k exec client -- wget -qO- http://web:8080</pre></div><small>预期现象示例</small><samp class="sample">Welcome to nginx!</samp><h3 id="step3">实验三　观察节点入口</h3><p>变更后 PORT(S) 一列通常有冒号，左侧是服务端口，右侧是新分配的节点端口。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k patch svc web -p &#x27;{&quot;spec&quot;:{&quot;type&quot;:&quot;NodePort&quot;}}&#x27;
+k get svc web -o wide</pre></div><small>预期现象示例</small><samp class="sample">web  NodePort  …  8080:31xxx/TCP</samp><h3 id="step4">实验四　观察对外地址分配</h3><p>仅在专用 kind 中执行。切换后重新检查内部请求与 EXTERNAL-IP。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k patch svc web -p &#x27;{&quot;spec&quot;:{&quot;type&quot;:&quot;LoadBalancer&quot;}}&#x27;
+k get svc web</pre></div><small>预期现象示例</small><samp class="sample">web  LoadBalancer  …  &lt;pending&gt;</samp><div class="call"><b>验收</b>　响应来自 nginx，NodePort 分配了额外端口。在没有 LB 实现的 kind 中外部地址通常为 pending。</div></section>
+<section id="part6"><h2>第六部分　改变一个条件</h2><h3>从客户端验证端口选择</h3><p>取到 Service 的真实分配值后，把类型切回 ClusterIP，分别访问 8080 和 80。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get svc web -o jsonpath=&#x27;{.spec.ports}{&quot;\n&quot;}&#x27;
+k patch svc web -p &#x27;{&quot;spec&quot;:{&quot;type&quot;:&quot;ClusterIP&quot;}}&#x27;
+k exec client -- wget -T 3 -qO- http://web:8080
+k exec client -- wget -T 3 -qO- http://web:80</pre></div><details><summary>先预测，再对照解释</summary><p>8080 成功，访问 Service 的 80 通常失败。后端监听 80 不会让 Service 也对外提供这个端口。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>把数字目标端口换成名字</h3><p>当不同版本的程序监听不同端口时，Service 可以引用一个稳定的端口名。</p><p>下面给独立的后端声明名为 http 的端口，客户端仍使用 8090。</p><p>读取清单时特别注意业务镜像仍然是原来的 nginx。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: Pod
+metadata: {name: named, labels: {app: named}}
+spec:
+  containers:
+  - name: web
+    image: nginx:alpine
+    ports:
+    - {name: http, containerPort: 80}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: named}
+spec:
+  selector: {app: named}
+  ports:
+  - {name: public, port: 8090, targetPort: http}
+YAML
+k wait --for=condition=Ready pod/named --timeout=120s
+k get endpointslice -l kubernetes.io/service-name=named -o yaml</pre></div><small>结果示例</small><samp class="sample">Service 的 targetPort 为 http；切片内的具体端口为 80</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>ports[].name</td><td>同一数组内可为不同入口命名。Service 这一端名字 public 与容器端口名 http 不要求相同。</td></tr><tr><td>targetPort: http</td><td>用字符串在后端容器的命名端口中寻找对应数字。</td></tr><tr><td>containerPort: 80</td><td>提供名到数字的映射。若程序实际监听 8080，仅改声明为 80 仍会失败。</td></tr><tr><td>port: 8090</td><td>客户端写在 URL 中的端口，与 nginx 的 80 分开。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>有人把 URL 改成 http://named:80 后失败，是否应把 nginx 改成监听 8090？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k exec client -- wget -T 3 -qO- http://named:8090
+k exec client -- wget -T 3 -qO- http://named:80
+k describe svc named</pre></div><p>第一条通常成功，第二条预期不通。</p><p>先告诉调用方正确的外部约定。</p><p>若需求要同时支持第二个入口，可以设计有不同 port 和名称的多端口 Service。</p></details></section>
+<section id="part7"><h2>第七部分　速查与排障</h2><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get svc web -o wide</td><td>查看服务类型、入口和分配的节点端口。</td></tr><tr><td>k get nodes -o wide</td><td>核对实际 Node 地址。</td></tr><tr><td>k get endpointslice -l kubernetes.io/service-name=web</td><td>查看最终转发目标。</td></tr></tbody></table><table><thead><tr><th>观察位置</th><th>参考现象</th><th>下一步</th></tr></thead><tbody><tr><td>创建两个后端和一个 8080 入口</td><td>service/web exposed / deployment &quot;web&quot; successfully rolled out</td><td>若 endpoints 为空，先核对标签与 Pod 的就绪条件。</td></tr><tr><td>用集群内客户取首页</td><td>Welcome to nginx!</td><td>若返回连接错误，比较 k get svc web -o yaml 与实际应用监听。</td></tr><tr><td>观察节点入口</td><td>web  NodePort  …  8080:31xxx/TCP</td><td>无需照搬示例 31080，读取实际值，还要确认调用方能访问节点地址。</td></tr><tr><td>观察对外地址分配</td><td>web  LoadBalancer  …  &lt;pending&gt;</td><td>若已出现地址，先核实安装了哪种实现。不要在计费云环境随意创建。</td></tr></tbody></table><p>带着“Service 没有 selector 时一定不可用吗？”阅读 <a href="https://kubernetes.io/docs/concepts/services-networking/service/">Kubernetes 官方主题文档</a>，再查 <a href="https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/">EndpointSlice</a>。找出一个需要补充到自己解释里的前提。</p><p class="tip"><b>收尾提醒　</b>在本机课程结束时把 web 恢复为 ClusterIP 或清理 d23。不要在外部云平台保留无用的 LoadBalancer。</p></section>
+<section id="part8"><h2>第八部分　Day 23 课后测试</h2><p>先隐藏答案，逐题讲出理由。只猜中结果的题，隔天换个条件再做一次。</p><details><summary>Q1　Service 会帮你把容器内进程改成监听 8080 吗？</summary><p>不会，应用监听由进程配置，targetPort 要与其一致。</p></details><details><summary>Q2　Service 没有 selector 时一定不可用吗？</summary><p>可以配合手工维护的 EndpointSlice 指向合适的后端。</p></details><details><summary>Q3　容器声明了 containerPort 就会打开监听吗？</summary><p>不会，监听由应用进程建立。</p></details><details><summary>Q4　两个不同 Service 能否都用 port 80？</summary><p>可以，虚拟地址可不同。共享节点上的同一协议与 NodePort 则需要满足端口分配约束。</p></details><details><summary>Q5　删除后端 Pod 重新生成，Service 也需要重新创建吗？</summary><p>不必。只要选择器仍匹配且新端点就绪，控制器会更新名单。</p></details><div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“NodePort 显示 31080，所以浏览器打开 localhost:31080 就应该能通。”</b></p><p>节点运行在 Docker 容器内。Service 已经分配了节点端口，宿主机的回环地址上却没有对应端口监听。</p><div class="call">给完全没有接触过 K8s 的同事画出 31080、8080、80 各自属于哪一层。</div><details><summary>先讲一遍，再看参考回答</summary><p>先明确 Node 指的是哪一台机器。在 kind 中，节点地址可能位于 Docker 网络中。外部用户还要考虑宿主机路由、防火墙或明确的端口映射。若只想验证业务，可以用临时转发，但不能据此宣布外部 NodePort 链路已通过。</p></details></div><a class="btn" href="lab.html#finish">写下证据与最终解释 →</a></section><p id="notice" class="tip"></p></main><footer><a href="../day22/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day24/tutorial.html">下一天 →</a></footer></body></html>

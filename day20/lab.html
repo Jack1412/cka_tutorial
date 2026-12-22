@@ -1,17 +1,17 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · Helm、Kustomize 与 Operator · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="20" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 20　/　WEEK 3　·　120 分钟　·　kind</div><h1>Helm、Kustomize 与 Operator</h1><p>安装了 CRD，为什么创建自定义对象后没有任何动作？</p></div><h2>实验任务</h2><p>准备空目录。先用 Kustomize 添加前缀，再安装版本固定的 cert-manager 并配置自签 Issuer。首次下载前核对官方安装页。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · Helm、Kustomize 与 Operator · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="20" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 20　/　WEEK 3　·　120 分钟　·　kind</div><h1>Helm、Kustomize 与 Operator</h1><p>安装了 CRD，为什么创建自定义对象后没有任何动作？</p></div>
+<section><h2>实验任务</h2><p>准备空目录。先用 Kustomize 添加前缀，再安装版本固定的 cert-manager 并配置自签 Issuer。首次下载前核对官方安装页。</p><p><strong>交付物</strong>　保存渲染清单和资源关系图，不提交证书私钥。</p><a href="tutorial.html#part3">回到教程查原理</a></section>
+<p class="note">本课安装集群级扩展，仅用于专属实验集群。先核对来源和版本，不能在共享集群执行。先按首页安装 Helm。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
 export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
 kubectl --context kind-cka-lab get nodes
 kubectl --context kind-cka-lab create namespace d20 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
 k(){ kubectl --context kind-cka-lab -n d20 &quot;$@&quot;; }
 mkdir -p &quot;$HOME/.cka42/day20&quot;
 cd &quot;$HOME/.cka42/day20&quot;
-k get pods</pre></div></details><p class="note">这项实验会安装集群级扩展。只在专用 kind 中执行，保留到整套课程结束。首次使用先在环境准备中安装 Helm。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deployment api --image=nginx:alpine --dry-run=client -o yaml &gt; base.yaml
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><label>先预测。你会观察哪个对象，什么结果会推翻你的判断？<textarea aria-label="先预测。你会观察哪个对象，什么结果会推翻你的判断？" data-save="plan" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<section><h2>开始操作</h2><h3 id="step1">实验一　先做一次本地叠加</h3><p>只在今天的空目录写文件。创建前也可以执行 k kustomize . 对照前缀。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deployment api --image=nginx:alpine --dry-run=client -o yaml &gt; base.yaml
 printf &#x27;resources: [base.yaml]\nnamePrefix: lab-\n&#x27; &gt; kustomization.yaml
-k apply -k .
-helm upgrade --install cm oci://quay.io/jetstack/charts/cert-manager --version v1.22.0 --kube-context kind-cka-lab -n cert-manager --create-namespace --set crds.enabled=true --wait --timeout 5m
-k get crd issuers.cert-manager.io
-k apply -f - &lt;&lt;&#x27;YAML&#x27;
+k apply -k .</pre></div><small>预期现象示例</small><samp class="sample">deployment.apps/lab-api created</samp><p><b class="caution">如果与你的结果不一致</b>　若读不到清单，检查工作目录、文件名和 resources 的相对路径。</p><h3 id="step2">实验二　安装控制器组件</h3><p>需要本机 Helm、网络和专用集群管理权限。避免已有同名组件的共享环境。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>helm upgrade --install cm oci://quay.io/jetstack/charts/cert-manager --version v1.22.0 --kube-context kind-cka-lab -n cert-manager --create-namespace --set crds.enabled=true --wait --timeout 5m</pre></div><small>预期现象示例</small><samp class="sample">STATUS: deployed</samp><p><b class="caution">如果与你的结果不一致</b>　失败时用 helm status cm --kube-context kind-cka-lab -n cert-manager 与该空间 Pod 事件定位。</p><h3 id="step3">实验三　先确认 API 类型出现</h3><p>查看 CRD 是否已注册，此时尚未申请业务证书。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get crd issuers.cert-manager.io</pre></div><small>预期现象示例</small><samp class="sample">issuers.cert-manager.io</samp><p><b class="caution">如果与你的结果不一致</b>　若找不到类型，先查 CRD 及 Helm 参数，不能仅靠重提 Certificate 修复。</p><h3 id="step4">实验四　声明谁来签发和签什么</h3><p>Issuer 与 Certificate 位于 d20，后者引用前者。两个对象由三个短横线分隔。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata: {name: demo}
@@ -24,9 +24,44 @@ spec:
   dnsNames: [web.d20.svc]
   secretName: site-tls
   issuerRef: {name: demo}
-YAML
-k wait --for=condition=Ready certificate/site --timeout=120s
+YAML</pre></div><small>预期现象示例</small><samp class="sample">issuer.cert-manager.io/demo created
+certificate.cert-manager.io/site created</samp><p><b class="caution">如果与你的结果不一致</b>　若 webhook 暂未就绪，查其 Service 和端点，等准备完成再提交。</p><h3 id="step5">实验五　核实控制循环走到终点</h3><p>只查看 Secret 名称和类型，避免导出私钥。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k wait --for=condition=Ready certificate/site --timeout=120s
 k get deploy,issuer,certificate
-k get secret site-tls</pre></div><section><h2>验收与项目</h2><div class="call">lab-api 存在，Certificate 为 Ready，Secret 类型为 kubernetes.io/tls。Webhook 尚未就绪时检查 cert-manager 名字空间并重试应用清单。</div><p>保存渲染清单和资源关系图，不提交证书私钥。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　发行版回滚一定会回滚 CRD 和所有数据吗？</summary>没有这个保证。先检查 Chart 的 CRD 管理方式和兼容要求，另做备份。</details><details><summary>02　怎样区分缺少 CRD 与控制器未工作？</summary>前者常报 no matches for kind，后者能创建资源但状态不推进，需查控制器与事件。</details><details><summary>03　哪一步最能证明控制器执行了业务动作？</summary>Certificate 已就绪且生成了目标 TLS Secret。无需显示私钥。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>安装了 CRD，为什么创建自定义对象后没有任何动作？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day19/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day21/tutorial.html">下一天 →</a></footer></body></html>
+k get secret site-tls</pre></div><small>预期现象示例</small><samp class="sample">site   True   site-tls
+site-tls   kubernetes.io/tls</samp><p><b class="caution">如果与你的结果不一致</b>　Ready=False 时 k describe certificate site 并检查 issuer 的状态与请求事件。</p></section>
+<section><h2>加练　谁会发现另一个签发者根本不存在？</h2><p>额外提交一个引用不存在签发者的 Certificate。观察 API 接受对象后业务为何未完成。</p><details><summary>独立尝试后查看操作与原因</summary><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: pending}
+spec:
+  secretName: pending-tls
+  dnsNames: [test.d20.svc]
+  issuerRef: {name: absent}
+YAML
+k get certificates
+k describe certificate pending
+k get certificaterequests
+k delete certificate pending</pre></div><p>等待控制器观察后检查请求事件，通常可见找不到 Issuer。已有 site 仍然有效。实验只删除临时申请。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>把同一份应用渲染成两个环境</h3><p>有了 Helm 和 Operator 之后，容易把所有变动都归给“自动化”。</p><p>现在只用 Kustomize 在磁盘上生成两个环境的不同清单，再从集群读取已经安装的 Helm 发行版。</p><p>区分本地渲染、集群内安装和持续调节。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>mkdir -p base preview
+k create deploy model --image=nginx:alpine --dry-run=client -o yaml &gt; base/deploy.yaml
+printf &#x27;resources: [deploy.yaml]\n&#x27; &gt; base/kustomization.yaml
+cat &gt; preview/kustomization.yaml &lt;&lt;&#x27;EOF&#x27;
+resources:
+- ../base
+namePrefix: preview-
+replicas:
+- name: model
+  count: 2
+EOF
+k kustomize base
+k kustomize preview
+helm list --kube-context kind-cka-lab -n cert-manager</pre></div><small>结果示例</small><samp class="sample">base 输出 model 和 1 个副本；preview 输出 preview-model 和 2 个副本；Helm 记录中可见 cm</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>../base</td><td>引用另一个包含 kustomization.yaml 的目录。保持基础文件可以单独渲染。</td></tr><tr><td>namePrefix</td><td>渲染输出的资源名变化，基础文件本身并未被改写。</td></tr><tr><td>replicas</td><td>按资源原名匹配后改变副本目标，检查最终输出而不是猜测覆盖顺序。</td></tr><tr><td>helm list</td><td>读取已有 release；单纯 kustomize 渲染不会注册 Helm 发行版。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>集群中会出现 preview-model 吗？证书申请成功又是哪一层完成的？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get deploy preview-model --ignore-not-found
+k get certificate site -o jsonpath=&#x27;{.spec.issuerRef.name}{&quot;\n&quot;}{.spec.secretName}{&quot;\n&quot;}&#x27;
+k get certificaterequest</pre></div><p>没有 apply，通常查不到 preview-model。</p><p>已经提交的 Certificate 由控制器持续处理，下游 CertificateRequest 和生成的 Secret 证明有业务动作发生。</p><p>渲染模板、提交资源、控制器处理是三个可独立验证的步骤。</p></details></section><section><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get crd certificates.cert-manager.io</td><td>确认资源类型注册成功。</td></tr><tr><td>k describe certificate site</td><td>查看 Ready、事件和依赖对象。</td></tr><tr><td>k get secret site-tls</td><td>只核对类型与存在性，避免打印实际内容。</td></tr></tbody></table></section>
+<section id="finish"><h2>核对结果，提交今天的作品</h2><div class="call">lab-api 存在，Certificate 为 Ready，Secret 类型为 kubernetes.io/tls。Webhook 尚未就绪时检查 cert-manager 名字空间并重试应用清单。</div><p>保存渲染清单和资源关系图，不提交证书私钥。</p><label>记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。<textarea aria-label="记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷测试</h2><details><summary>Q1　发行版回滚一定会回滚 CRD 和所有数据吗？</summary><p>没有这个保证。先检查 Chart 的 CRD 管理方式和兼容要求，另做备份。</p></details><details><summary>Q2　怎样区分缺少 CRD 与控制器未工作？</summary><p>前者常报 no matches for kind，后者能创建资源但状态不推进，需查控制器与事件。</p></details><details><summary>Q3　哪一步最能证明控制器执行了业务动作？</summary><p>Certificate 已就绪且生成了目标 TLS Secret。无需显示私钥。</p></details><details><summary>Q4　Helm 显示 deployed 是否足以证明域名受到可信证书保护？</summary><p>不足。还要验签发条件、证书链、域名、有效期与入口实际提供的证书，本课自签证书只用于实验。</p></details><details><summary>Q5　要看自定义资源有哪些字段，应先找什么？</summary><p>先 kubectl api-resources 确认类型，再用 explain 和 CRD 的 schema 查字段。安装控制器之前和之后分开观察。</p></details><label>我原来以为… 哪个观察让我改变了想法？<textarea aria-label="我原来以为… 哪个观察让我改变了想法？" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>安装了 CRD，为什么创建自定义对象后没有任何动作？</p><p>请用今天的「自定义 API 的三个阶段」给一位新人解释。从你亲眼看到的结果讲起，补上一种结果会不同的情况。回看<a href="tutorial.html#part1">最初的预测</a>，把讲不清的地方改写一遍。</p>
+<div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“安装一个 CRD 后，Kubernetes 就会自己完成证书签发。”</b></p><p>你能解释和创建 Certificate，过了几分钟仍没有对应 Secret。究竟是谁没有工作？</p><div class="call">把表单、工作人员、办理结果映射到 CRD、自定义对象、控制器和 Secret，指出类比缺少持续续期这一环。</div><details><summary>先讲一遍，再看参考回答</summary><p>先判断 API 是否能保存声明。再去看 webhook、控制器、Issuer、CertificateRequest 和目标 Secret。CRD 提供新资源的结构和访问端点，不包含处理签发、重试和续期的完整逻辑。控制器本身已经运行也不保证它引用的签发者健康。</p></details></div><p class="tip"><b>收尾提醒　</b>cert-manager 是集群扩展。清理 d20 不会卸载它。只在专用 kind 中保留，随课程集群一起销毁。</p><label>最终解释和明天要问自己的问题<textarea aria-label="最终解释和明天要问自己的问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成任务，用证据解释结果，并回答变式题。</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day19/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day21/tutorial.html">下一天 →</a></footer></body></html>

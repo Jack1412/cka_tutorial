@@ -1,7 +1,61 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>模拟 B · 迁移与恢复 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="40" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 40　/　WEEK 6　·　120 分钟　·　kind</div><h1>模拟 B · 迁移与恢复</h1><p>已有应用发生变更时，你能避免扩大故障吗？</p></div><div class="bar"><b>今天要交付的作品</b><a href="lab.html">进入实验 →</a></div><p>交付两张成绩单的差异，挑出最值得再练的三题。</p>
-<section><h2>01　先讲给一个新手听</h2><p>间隔回忆 · 不翻笔记，先讲清<a href="../day33/tutorial.html">第 33 天「定位 Service 黑洞」</a>的一个关键机制。</p><p>已有应用发生变更时，你能避免扩大故障吗？ 用不超过三句话预测结果。先指出谁在做决定，再指出在哪里能看到证据。</p><label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>02　拆开机制</h2><p>用新名字空间 d40。先读题再执行试卷内的准备命令，准备不计时。该卷更强调保留原对象、检查错误和恢复服务。两次模考用同样的评分方法。</p><div class="call">把每道题复述为一个明确动作、一个不能破坏的约束和一个验收信号。无法写出验收信号时先读题。</div><h3>用一个反例检验解释</h3><p>为什么要在修复前保存 UID？</p><details><summary>我已回答，核对推理</summary>题目要求保留资源时，UID 可证明没有删掉重建。</details></section>
-<section><small>案例推演</small><h3>模拟 B 的变更边界</h3><p>要求保留 Service 时，删除重建可能改变 UID 或 ClusterIP，直接 patch 可以仅修改端口。先记录原值，修复后再读取同一字段证明范围可控。</p><p><b>如何避免因忘记原值而无法复核？</b></p><details><summary>展开推演结果</summary>在计时前按题面保存不含凭据的基线，只记录必要字段。</details></section>
-<section><h2>03　找出解释里的空白</h2><p>启动第二次计时。完成前不展开评分卡，交卷后用正常客户端和反向权限检查复核。</p><label>哪一步还讲不清？我准备用什么现象验证？<textarea aria-label="哪一步还讲不清？我准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><a class="btn" href="lab.html">动手验证 →</a></p></section>
-<section><h2>04　带着问题阅读</h2><p>先查 <a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/">Kubernetes 官方主题文档</a>，再读 <a href="https://github.com/cncf/curriculum/blob/master/CKA_Curriculum.pdf">官方考纲</a>。只摘录能改变你第一版解释的条件。</p><p>回滚已有坏版本之前为何先看历史？</p><details><summary>查看提示</summary>可能没有可用修订。回滚还可能带回其他不需要的模板设置。</details></section><p id="notice" class="tip"></p></main><footer><a href="../day39/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day41/tutorial.html">下一天 →</a></footer></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>模拟 B · 迁移与恢复 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"><script defer src="../assets/exam.js"></script></head>
+<body data-day="40" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 40　/　WEEK 6　·　120 分钟　·　kind</div><h1>模拟 B · 迁移与恢复</h1><p>已有应用发生变更时，你能避免扩大故障吗？</p></div><div class="pill"><a href="#part1">01 今天要解决什么问题</a><a href="#part2">02 先看整体过程</a><a href="#part3">03 逐个拆开讲</a><a href="#part4">04 案例推演</a><a href="#part5">05 动手实验</a><a href="#part6">06 改变一个条件</a><a href="#part7">07 速查与排障</a><a href="#part8">08 课后测试</a></div>
+<section id="part1"><h2>第一部分　今天要解决什么问题？</h2><p>第二场模拟里，你接手的是别人已经部署过的应用。</p><p>用户要求修好它，并且保留现有入口。</p><p>把资源删光再重建，也许最终页面看起来一样，但地址、身份和已有引用都可能变了。</p><p>今天把范围控制作为独立的验收条件。</p>
+<h3>今日学习目标</h3><p>启动第二次计时。完成前不展开评分卡，交卷后用正常客户端和反向权限检查复核。</p><div class="call">交付两张成绩单的差异，挑出最值得再练的三题。</div>
+<p>合上笔记，先回忆<a href="../day33/tutorial.html">第 33 天</a>的一个问题。DNS 和后端地址都正常，为何连接仍被拒绝？</p><label>先不要查资料。你会怎样回答开头的问题？<textarea aria-label="先不要查资料。你会怎样回答开头的问题？" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section id="part2"><h2>第二部分　先看整体过程</h2><div class="route"><div>读取变更前证据</div><div>标出哪些对象必须保留</div><div>确认故障发生的层级</div><div>小范围更新</div><div>等待协调完成</div><div>回放原请求</div><div>按字段核实</div></div><p>用新名字空间 d40。</p><p>先读题再执行试卷内的准备命令，准备不计时。</p><p>该卷更强调保留原对象、检查错误和恢复服务。</p><p>两次模考用同样的评分方法。</p><div class="call">把每道题复述为一个明确动作、一个不能破坏的约束和一个验收信号。无法写出验收信号时先读题。</div></section>
+<section id="part3"><h2>第三部分　逐个拆开讲</h2><h3>3.1　为什么要在修改前多花一分钟？</h3><p>保存基线的目的是让你能够证明变化发生在哪。</p><p>Deployment 的 UID、Service 的 UID 和地址代表现有对象的身份，Pod 的 UID 在发布新模板时会自然变化。</p><p>把这两种身份混为一谈，要么不敢做正常更新，要么错误地删掉服务。</p><p>先在题面里标出必须保留的对象。</p><h3>3.2　把变更分为声明、传播和业务三个阶段</h3><p>命令返回 patched 表示 API 接受某个改动。</p><p>各控制器还需要时间同步。</p><p>就绪条件、后端地址和真实客户端响应应分开看。</p><p>当一处错误被消除，另一处错误可能才会显现。</p><p>先记录中间状态，避免在控制器尚未追上时继续叠加猜测性的修改。</p><h3>3.3　两场卷子如何公平比较？</h3><p>A 卷强调从零创建，B 卷加入保留原对象、变更模板和验收文件的要求。</p><p>总分只能粗略反映差异。</p><p>把两场题按照对象定位、写入变更、等待和验证四项分别记时。</p><p>如果这次少了因看错名字空间导致的失分，但在验证环节仍用管理员替代业务用户，下轮要练的是请求主体。</p><h3>把刚才的概念放在一起比较</h3><table><thead><tr><th>概念或字段</th><th>用来判断什么</th><th>具体怎么读</th></tr></thead><tbody><tr><td>UID</td><td>资源身份</td><td>独立于名称，确认是否被替换。</td></tr><tr><td>generation</td><td>期望规格的代次</td><td>用于和控制器观察进度比较。</td></tr><tr><td>observedGeneration</td><td>控制器看到的代次</td><td>不能单独当作业务可用证明。</td></tr><tr><td>before.txt</td><td>改动前的局部记录</td><td>计时前创建一次，复测时不能覆盖。</td></tr></tbody></table></section>
+<div class="post-exam"><section id="part4"><h2>第四部分　模拟 B 的变更边界</h2><p>要求保留 Service 时，删除重建可能改变 UID 或 ClusterIP，直接 patch 可以仅修改端口。</p><p>先记录原值，修复后再读取同一字段证明范围可控。</p><samp class="sample">变更前记录  身份、实际入口、当前健康状况
+操作后读取  对象是否仍为原对象，目标字段是否改变
+最终验收    原调用方式是否恢复，额外约束是否仍成立</samp>
+<p><b>思考题　</b>如何避免因忘记原值而无法复核？</p><details><summary>讲完自己的推理，再看答案</summary>在计时前按题面保存不含凭据的基线，只记录必要字段。</details>
+<label>你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。<textarea aria-label="你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+</div>
+<section id="part5"><h2>第五部分　动手实验</h2><p>启动第二次计时。完成前不展开评分卡，交卷后用正常客户端和反向权限检查复核。</p>
+<p><a href="lab.html">打开独立实验手册 →</a>　正文与手册使用同一组资源，选一处执行即可。手册可记录实际输出。</p>
+<p><a class="btn" href="lab.html">进入 120 分钟独立模拟卷 →</a></p><p id="exam-info"></p><div class="call"><b>验收</b>　按评分卡逐条核实，并比较两次考试在同一领域的耗时。只修复镜像而没有客户端响应不能算网络题通过。</div></section>
+<section id="part6"><h2>第六部分　改变一个条件</h2><div class="post-exam"><h3>交卷后核对保留约束</h3><p>比较准备阶段的 before.txt 与实际对象。这里只读取，不改写原基线。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>cat before.txt
+k get deploy/store svc/store -o custom-columns=NAME:.metadata.name,UID:.metadata.uid &gt; after.txt
+diff -u before.txt after.txt
+k get deploy,svc,hpa,job</pre></div><details><summary>先预测，再对照解释</summary><p>若两个文件相同，diff 通常没有输出。身份保留仍需配合应用响应才能证明修复成功。</p></details></div></section><div class="post-exam"><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>交卷以后，复原 B 卷要求保留的约束</h3><p>从干净的 B 卷基线重新练习。</p><p>完成前面修复、Job 与请求验证后，下面给出探针、HPA、权限、凭据的参考实现。</p><p>每次改变模板都要等上一个版本稳定。</p><p>多次重复 apply 或 create 之前先核对对象归属。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k patch deploy store --type=strategic -p &#x27;{&quot;spec&quot;:{&quot;template&quot;:{&quot;spec&quot;:{&quot;containers&quot;:[{&quot;name&quot;:&quot;nginx&quot;,&quot;readinessProbe&quot;:{&quot;httpGet&quot;:{&quot;path&quot;:&quot;/&quot;,&quot;port&quot;:80},&quot;periodSeconds&quot;:5}}]}}}}&#x27;
+k rollout status deploy/store --timeout=180s
+k set resources deploy/store --requests=cpu=100m
+k rollout status deploy/store --timeout=180s
+k autoscale deployment store --min=2 --max=5 --cpu=60%
+k create serviceaccount inspector
+k create role inspect --verb=get --resource=pods,pods/log
+k create rolebinding inspect --role=inspect --serviceaccount=d40:inspector
+k auth can-i get pods --subresource=log --as=system:serviceaccount:d40:inspector
+k auth can-i get secrets --as=system:serviceaccount:d40:inspector
+k create secret generic sample --from-literal=DEMO_TOKEN=fake
+k set env deploy/store --from=secret/sample
+k rollout status deploy/store --timeout=180s
+k exec deploy/store -- sh -c &#x27;test -n &quot;$DEMO_TOKEN&quot;&#x27;</pre></div><small>结果示例</small><samp class="sample">readiness 路径 /；HPA 2 到 5；日志 yes，Secret no；最后一条返回 0 且没有打印值</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>第 4 题</td><td>readinessProbe 放在目标容器里，按 nginx 容器名合并。确认原来的转发规则与 UID 没有被改掉。</td></tr><tr><td>第 5 题</td><td>100m 为 CPU 请求量，60% 为比例目标。活动副本可以受 HPA 调整，验证时区分配置与即时值。</td></tr><tr><td>第 6 题</td><td>对资源本身和日志的 get 分别检查。读取 Secret 被拒绝时，仍可让容器用声明的引用读取自身配置。</td></tr><tr><td>第 11 题</td><td>只使用假值。测试非空变量时用 test，不能把“没有任何输出”直接等同成功，还要看退出状态。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>第 7、8、9 题要交文件，第 10 题要给本机证据。怎样避免把本该只保存的文件误部署？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>cat &gt; store-route.yaml &lt;&lt;&#x27;YAML&#x27;
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: store-route, namespace: d40}
+spec:
+  parentRefs: [{name: front}]
+  hostnames: [shop.test]
+  rules:
+  - backendRefs: [{name: store, port: 9000}]
+YAML
+cat &gt; requests.yaml &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cache, namespace: d40}
+spec:
+  storageClassName: &quot;&quot;
+  volumeName: cache-pv
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+YAML
+k get pods -o custom-columns=NAME:.metadata.name,PHASE:.status.phase &gt; phases.txt
+grep checksum phases.txt
+ls -l store-route.yaml requests.yaml phases.txt</pre></div><p>文件无需部署。</p><p>读出 checksum 对应的 Succeeded。</p><p>第 10 题依次说明 kubeconfig 的 API 地址、控制面主机 6443 监听、crictl ps -a 与容器日志、kubelet 的 journalctl 信息。</p><p>不要在本地宿主机假装它是控制节点。</p></details></section></div>
+<section id="part7"><h2>第七部分　速查与排障</h2><div class="post-exam"><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>cat before.txt</td><td>读取故障注入时留下的基线。</td></tr><tr><td>k get deploy/store svc/store -o custom-columns=NAME:.metadata.name,UID:.metadata.uid</td><td>逐对象对照当前身份。</td></tr><tr><td>k logs buyer</td><td>核实本次购买请求的响应。</td></tr></tbody></table></div><div class="post-exam"><table><thead><tr><th>观察位置</th><th>参考现象</th><th>下一步</th></tr></thead><tbody><tr><td>修复应用镜像</td><td>deployment.apps/store image updated</td><td>修复后仍未就绪时查看最新 ReplicaSet 事件。</td></tr><tr><td>修复服务映射与规模</td><td>service/store patched / deployment.apps/store scaled</td><td>启用 HPA 后副本数可能动态变化，先记录调整时刻与后续控制条件。</td></tr><tr><td>验证一次性工作负载</td><td>job.batch/checksum condition met / verified</td><td>若已经有同名 Job，先读原状态，不重复创建或覆盖答案。</td></tr><tr><td>从指定客户端回放请求</td><td>Welcome to nginx!</td><td>已存在 buyer 时读取其历史输出，若需要新探测用不同临时名字并区分记录。</td></tr></tbody></table></div><p>带着“回滚已有坏版本之前为何先看历史？”阅读 <a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/">Kubernetes 官方主题文档</a>，再查 <a href="https://github.com/cncf/curriculum/blob/master/CKA_Curriculum.pdf">官方考纲</a>。找出一个需要补充到自己解释里的前提。</p><div class="post-exam"><p class="tip"><b>收尾提醒　</b>保留 before.txt 和验收结果供次日复盘，切勿重跑初始化覆盖原始记录。</p></div></section>
+<section id="part8"><h2>第八部分　Day 40 课后测试</h2><p>先隐藏答案，逐题讲出理由。只猜中结果的题，隔天换个条件再做一次。</p><div class="post-exam"><details><summary>Q1　为什么要在修复前保存 UID？</summary><p>题目要求保留资源时，UID 可证明没有删掉重建。</p></details><details><summary>Q2　回滚已有坏版本之前为何先看历史？</summary><p>可能没有可用修订。回滚还可能带回其他不需要的模板设置。</p></details><details><summary>Q3　如何避免因忘记原值而无法复核？</summary><p>在计时前按题面保存不含凭据的基线，只记录必要字段。</p></details><details><summary>Q4　两场都得 80 分，但本次少用了 20 分钟，可以怎样复盘？</summary><p>比较未通过的是不是同一类要求，剩余时间是否真的用于第二次复核，找出一项可量化的提升和一项重复失误。</p></details><details><summary>Q5　用户要求保留对象，patch 之前应当检查什么？</summary><p>核对上下文、名字空间、资源类型、名字、当前字段及列表下标，并保留最少必要基线。</p></details></div><div class="post-exam"><div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“删掉重建后名字一样，原地修复就算完成。”</b></p><p>业务已经恢复，但验收人还要看 before.txt。这个文件能发现怎样的差别？</p><div class="call">如果 Pod UID 改变但 Deployment UID 不变，你会怎样向验收人解释？</div><details><summary>先讲一遍，再看参考回答</summary><p>名字可以复用，UID 则区分对象的不同生命周期。原地修改 Deployment 模板时，下层 Pod 可以被替换，顶层 Deployment 和 Service 应各自保留原身份。只对比网页输出会漏掉重建，只对比 UID 又无法说明请求成功，两份证据要一起交。</p></details></div></div><a class="btn" href="lab.html#finish">写下证据与最终解释 →</a></section><p id="notice" class="tip"></p></main><footer><a href="../day39/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day41/tutorial.html">下一天 →</a></footer></body></html>

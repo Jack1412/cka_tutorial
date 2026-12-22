@@ -1,19 +1,52 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 周项目 · 让发布可以失败 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="14" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 14　/　WEEK 2　·　120 分钟　·　kind</div><h1>周项目 · 让发布可以失败</h1><p>进程仍在运行，但依赖尚未就绪，应该重启吗？</p></div><h2>实验任务</h2><p>为双副本应用添加就绪探针，故意发布错误路径，观察可用副本和重启次数后回滚。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 周项目 · 让发布可以失败 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="14" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 14　/　WEEK 2　·　120 分钟　·　kind</div><h1>周项目 · 让发布可以失败</h1><p>进程仍在运行，但依赖尚未就绪，应该重启吗？</p></div>
+<section><h2>实验任务</h2><p>为双副本应用添加就绪探针，故意发布错误路径，观察可用副本和重启次数后回滚。</p><p><strong>交付物</strong>　交付一次失败发布复盘，附可用副本变化、端点条件和回滚证据。</p><a href="tutorial.html#part3">回到教程查原理</a></section>
+<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
 export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
 kubectl --context kind-cka-lab get nodes
 kubectl --context kind-cka-lab create namespace d14 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
 k(){ kubectl --context kind-cka-lab -n d14 &quot;$@&quot;; }
 mkdir -p &quot;$HOME/.cka42/day14&quot;
 cd &quot;$HOME/.cka42/day14&quot;
-k get pods</pre></div></details><details><summary>独立完成后查看参考操作</summary><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deploy portal --image=nginx:alpine --replicas=2
-k expose deploy portal --port=80
-k patch deploy portal --type=strategic -p &#x27;{&quot;spec&quot;:{&quot;template&quot;:{&quot;spec&quot;:{&quot;containers&quot;:[{&quot;name&quot;:&quot;nginx&quot;,&quot;readinessProbe&quot;:{&quot;httpGet&quot;:{&quot;path&quot;:&quot;/&quot;,&quot;port&quot;:80},&quot;periodSeconds&quot;:3}}]}}}}&#x27;
-k rollout status deploy/portal --timeout=180s
-k patch deploy portal --type=json -p=&#x27;[{&quot;op&quot;:&quot;replace&quot;,&quot;path&quot;:&quot;/spec/template/spec/containers/0/readinessProbe/httpGet/path&quot;,&quot;value&quot;:&quot;/absent&quot;}]&#x27;
-k rollout status deploy/portal --timeout=20s || k get pod,rs
-k get endpointslice -o yaml
-k rollout undo deploy/portal
-k rollout status deploy/portal --timeout=120s</pre></div></details><section><h2>验收与项目</h2><div class="call">错误路径导致新 Pod 不就绪，RESTARTS 通常保持 0。回滚后可用副本恢复为 2。</div><p>交付一次失败发布复盘，附可用副本变化、端点条件和回滚证据。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　探针失败一定导致容器重启吗？</summary>就绪失败不会，存活或启动失败达到阈值才会触发重启处理。</details><details><summary>02　启动最长约 90 秒，每 5 秒探测一次如何预留余量？</summary>例如 startupProbe 设置 periodSeconds 5、failureThreshold 24，给约 120 秒预算，并结合实际超时调整。</details><details><summary>03　如果依赖服务掉线就触发存活失败，会出现什么？</summary>大量仍健康的进程可能一起重启，再次加载模型并放大故障。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>进程仍在运行，但依赖尚未就绪，应该重启吗？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day13/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day15/tutorial.html">下一天 →</a></footer></body></html>
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><label>先预测。你会观察哪个对象，什么结果会推翻你的判断？<textarea aria-label="先预测。你会观察哪个对象，什么结果会推翻你的判断？" data-save="plan" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<section><h2>开始操作</h2><details><summary>项目参考步骤 · 请先独立完成</summary><h3 id="step1">实验一　先创建稳定入口</h3><p>让 portal 拥有两个副本。Service 会根据标签持续寻找后端。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deploy portal --image=nginx:alpine --replicas=2
+k expose deploy portal --port=80</pre></div><small>预期现象示例</small><samp class="sample">deployment.apps/portal created
+service/portal exposed</samp><p><b class="caution">如果与你的结果不一致</b>　若 selector 为空或端口不符，先恢复正确入口。</p><h3 id="step2">实验二　配置一条成功的就绪探针</h3><p>策略合并按容器名 nginx 定位。path 取根目录，端口 80。等正确版本稳定后再注入故障。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k patch deploy portal --type=strategic -p &#x27;{&quot;spec&quot;:{&quot;template&quot;:{&quot;spec&quot;:{&quot;containers&quot;:[{&quot;name&quot;:&quot;nginx&quot;,&quot;readinessProbe&quot;:{&quot;httpGet&quot;:{&quot;path&quot;:&quot;/&quot;,&quot;port&quot;:80},&quot;periodSeconds&quot;:3}}]}}}}&#x27;
+k rollout status deploy/portal --timeout=180s</pre></div><small>预期现象示例</small><samp class="sample">deployment &quot;portal&quot; successfully rolled out</samp><p><b class="caution">如果与你的结果不一致</b>　别在初始发布还没就绪时打第二个补丁，避免回滚找不到正确基线。</p><h3 id="step3">实验三　只把路径换成不存在的地址</h3><p>JSON Patch 的 /0 表示第一个容器。故意等待 20 秒超时，比较新旧两组。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k patch deploy portal --type=json -p=&#x27;[{&quot;op&quot;:&quot;replace&quot;,&quot;path&quot;:&quot;/spec/template/spec/containers/0/readinessProbe/httpGet/path&quot;,&quot;value&quot;:&quot;/absent&quot;}]&#x27;
+k rollout status deploy/portal --timeout=20s || k get pod,rs</pre></div><small>预期现象示例</small><samp class="sample">新 Pod 0/1 Running；旧 Pod 1/1 Running</samp><p><b class="caution">如果与你的结果不一致</b>　用 k describe pods 验证 HTTP 404。如果是镜像错误，则此次没有测到 readiness。</p><h3 id="step4">实验四　观察端点条件</h3><p>看地址与 conditions.ready 的对应关系。新后端可能存在但为 false。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get endpointslice -o yaml</pre></div><small>预期现象示例</small><samp class="sample">ready: false 与 ready: true 可能同时存在</samp><p><b class="caution">如果与你的结果不一致</b>　控制器异步更新，结合 Pod IP，避免读错端点。</p><h3 id="step5">实验五　回滚到上一个已验证的模板</h3><p>观察可用数恢复后，核实生效路径又是根目录。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k rollout undo deploy/portal
+k rollout status deploy/portal --timeout=120s</pre></div><small>预期现象示例</small><samp class="sample">deployment.apps/portal rolled back
+deployment &quot;portal&quot; successfully rolled out</samp><p><b class="caution">如果与你的结果不一致</b>　若回到了不含探针的版本，检查 rollout history 后指定正确 revision。</p></details></section>
+<section><h2>加练　让同一个 Pod 在不重启的情况下恢复就绪</h2><p>单独启动一个 BusyBox，用文件存在作为就绪条件。先看文件缺失时的状态，再在容器中建立标记。</p><details><summary>独立尝试后查看操作与原因</summary><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k run flag --image=busybox:1.36 --overrides=&#x27;{&quot;spec&quot;:{&quot;containers&quot;:[{&quot;name&quot;:&quot;flag&quot;,&quot;image&quot;:&quot;busybox:1.36&quot;,&quot;command&quot;:[&quot;sleep&quot;,&quot;3600&quot;],&quot;readinessProbe&quot;:{&quot;exec&quot;:{&quot;command&quot;:[&quot;test&quot;,&quot;-f&quot;,&quot;/tmp/ok&quot;]},&quot;periodSeconds&quot;:2}}]}}&#x27;
+k wait --for=jsonpath=&#x27;{.status.phase}&#x27;=Running pod/flag --timeout=120s
+k get pod flag
+k exec flag -- touch /tmp/ok
+k wait --for=condition=Ready pod/flag --timeout=45s
+k get pod flag</pre></div><p>从 0/1 变为 1/1，容器重启次数不必增加。探针变化可以独立于进程生命周期。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>为什么探针要独立看待？</h3><p>用两份结果做对照。</p><p>前一节的 flag 通过建立文件改变就绪状态。</p><p>现在为另一个独立实例设置存活探针，先让进程在启动时写好标记，再手动移除。</p><p>预期只让这一个练习容器重启一次。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: Pod
+metadata: {name: heartbeat}
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    command: [sh, -c, &quot;touch /tmp/alive; exec sleep 3600&quot;]
+    livenessProbe:
+      exec: {command: [test, -f, /tmp/alive]}
+      periodSeconds: 3
+      failureThreshold: 2
+  terminationGracePeriodSeconds: 2
+YAML
+k wait --for=condition=Ready pod/heartbeat --timeout=120s
+k get pod heartbeat -o custom-columns=UID:.metadata.uid,COUNT:.status.containerStatuses[0].restartCount</pre></div><small>结果示例</small><samp class="sample">第一次快照记录一个 UID，重启计数通常是 0</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>command</td><td>每次新容器启动会重建标记，所以故障不会被无限重复注入。</td></tr><tr><td>exec</td><td>在目标容器里执行 test，退出码 0 表示健康。</td></tr><tr><td>failureThreshold</td><td>需要连续失败两次，单次短暂失败不一定触发动作。</td></tr><tr><td>terminationGracePeriodSeconds</td><td>这里只为短练习设置较小的终止宽限，业务进程要根据优雅退出所需时间决定。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>移除标记，变化的是容器身份还是整个 Pod 的 UID？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k exec heartbeat -- rm /tmp/alive
+sleep 15
+k describe pod heartbeat
+k get pod heartbeat -o custom-columns=UID:.metadata.uid,COUNT:.status.containerStatuses[0].restartCount</pre></div><p>等待探针与退出处理完成后，同一 Pod 的重启计数通常增加一次，Events 中可见探针失败与重启记录。</p><p>若尚未变化就再次观察，不要连续删除标记。</p><p>与删除 Pod 的实验对比。</p><p>
+</p></details></section><section><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k describe deploy portal</td><td>找当前模板的探针与发布进度。</td></tr><tr><td>k get endpointslice -o yaml</td><td>对照各后端的就绪条件。</td></tr><tr><td>k describe pod heartbeat</td><td>核实存活失败的事件与重启次数，需完成对照实验。</td></tr></tbody></table></section>
+<section id="finish"><h2>核对结果，提交今天的作品</h2><div class="call">错误路径导致新 Pod 不就绪，RESTARTS 通常保持 0。回滚后可用副本恢复为 2。</div><p>交付一次失败发布复盘，附可用副本变化、端点条件和回滚证据。</p><label>记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。<textarea aria-label="记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷测试</h2><details><summary>Q1　探针失败一定导致容器重启吗？</summary><p>就绪失败不会，存活或启动失败达到阈值才会触发重启处理。</p></details><details><summary>Q2　启动最长约 90 秒，每 5 秒探测一次如何预留余量？</summary><p>例如 startupProbe 设置 periodSeconds 5、failureThreshold 24，给约 120 秒预算，并结合实际超时调整。</p></details><details><summary>Q3　如果依赖服务掉线就触发存活失败，会出现什么？</summary><p>大量仍健康的进程可能一起重启，再次加载模型并放大故障。</p></details><details><summary>Q4　能用依赖数据库的接口作为存活检查吗？</summary><p>先想失败时重启本进程能否修好数据库。通常应分开进程存活与对外服务能力，避免放大外部故障。</p></details><details><summary>Q5　一个新副本没有通过 readiness，为什么 Service 仍然能成功？</summary><p>旧版本可能仍有就绪后端。查看模板版本、就绪地址和 rollout 状态三者，不能仅依赖一次响应。</p></details><label>我原来以为… 哪个观察让我改变了想法？<textarea aria-label="我原来以为… 哪个观察让我改变了想法？" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>进程仍在运行，但依赖尚未就绪，应该重启吗？</p><p>请用今天的「把探针放在不同阶段」给一位新人解释。从你亲眼看到的结果讲起，补上一种结果会不同的情况。回看<a href="tutorial.html#part1">最初的预测</a>，把讲不清的地方改写一遍。</p>
+<div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“健康接口统一返回 200 最安全。”请解释潜在后果。</b></p><p>模型权重只加载了 60%，HTTP 进程已经能应答 /health。如果启动、存活和就绪都调用这个恒定成功的接口，会发生什么？</p><div class="call">给“模型还在加载、后端依赖短暂中断、主循环死锁”分别选一个最合适的处理方式。</div><details><summary>先讲一遍，再看参考回答</summary><p>启动探针失去保护慢启动的作用，就绪探针可能提前把流量送给尚不能推理的进程，存活探针也可能发现不了真正的死锁。每个信号都应该对应一项具体动作。检查过重又会影响业务。先定义失败后期待的是暂时摘流、等待还是重启，再设计探针。</p></details></div><p class="tip"><b>收尾提醒　</b>保留探针差异记录后清理练习对象，特别是会反复重启的临时测试实例。</p><label>最终解释和明天要问自己的问题<textarea aria-label="最终解释和明天要问自己的问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成任务，用证据解释结果，并回答变式题。</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day13/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day15/tutorial.html">下一天 →</a></footer></body></html>

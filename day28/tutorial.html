@@ -1,7 +1,72 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>周项目 · 动态供给与回收 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="28" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 28　/　WEEK 4　·　150 分钟　·　kind</div><h1>周项目 · 动态供给与回收</h1><p>删除申请后，底层卷会一起消失吗？</p></div><div class="bar"><b>今天要交付的作品</b><a href="lab.html">进入实验 →</a></div><p>提交一份数据生命周期报告，写出谁创建卷、何时绑定、谁保留数据、如何验证恢复。</p>
-<section><h2>01　先讲给一个新手听</h2><p>间隔回忆 · 不翻笔记，先讲清<a href="../day21/tutorial.html">第 21 天「周项目 · 控制面高可用与备份」</a>的一个关键机制。</p><p>删除申请后，底层卷会一起消失吗？ 用不超过三句话预测结果。先指出谁在做决定，再指出在哪里能看到证据。</p><label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>02　拆开机制</h2><p>StorageClass 指定 provisioner、回收策略和绑定时机。动态供给出的 PV 继承创建时的回收策略。Retain 会让卷在声明删除后保留，Delete 通常触发底层存储清理。local-path 只能模拟本机存储。</p><div class="call">把声明比作租约。退租时仓库是否清空由卷上的规则决定。Retain 留下的卷要人工处理，并不会自由交给下一位申请人。</div><h3>用一个反例检验解释</h3><p>为什么删除使用中的 PVC 可能卡在 Terminating？</p><details><summary>我已回答，核对推理</summary>保护机制会等使用它的 Pod 释放引用。</details></section>
-<section><small>案例推演</small><h3>等待消费者的理由</h3><p>有两个可用区，先分配 A 区的卷却把 Pod 调到 B 区，可能无法挂载。WaitForFirstConsumer 延后供给，便于将存储拓扑纳入调度决定。</p><p><b>为什么不建议在这个场景直接指定 nodeName？</b></p><details><summary>展开推演结果</summary>这会绕过常规调度流程，等待调度选择的声明可能一直 Pending。</details></section>
-<section><h2>03　找出解释里的空白</h2><p>仅在可丢弃 kind 中使用虚构数据。检查默认供给器为 rancher.io/local-path，再创建独立保留类，绑定后观察声明删除效果。</p><label>哪一步还讲不清？我准备用什么现象验证？<textarea aria-label="哪一步还讲不清？我准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><a class="btn" href="lab.html">动手验证 →</a></p></section>
-<section><h2>04　带着问题阅读</h2><p>先查 <a href="https://kubernetes.io/docs/concepts/storage/storage-classes/">Kubernetes 官方主题文档</a>，再读 <a href="https://kubernetes.io/docs/concepts/storage/dynamic-provisioning/">动态供给</a>。只摘录能改变你第一版解释的条件。</p><p>已有 PV 如何修改回收策略？</p><details><summary>查看提示</summary>修改该 PV 的 spec.persistentVolumeReclaimPolicy，先核实卷名和数据归属。</details></section><p id="notice" class="tip"></p></main><footer><a href="../day27/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day29/tutorial.html">下一天 →</a></footer></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>周项目 · 动态供给与回收 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="28" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 28　/　WEEK 4　·　150 分钟　·　kind</div><h1>周项目 · 动态供给与回收</h1><p>删除申请后，底层卷会一起消失吗？</p></div><div class="pill"><a href="#part1">01 今天要解决什么问题</a><a href="#part2">02 先看整体过程</a><a href="#part3">03 逐个拆开讲</a><a href="#part4">04 案例推演</a><a href="#part5">05 动手实验</a><a href="#part6">06 改变一个条件</a><a href="#part7">07 速查与排障</a><a href="#part8">08 课后测试</a></div>
+<section id="part1"><h2>第一部分　今天要解决什么问题？</h2><p>昨天你证明了换掉一个 Pod 后数据可以留下。</p><p>今天把问题推进一步，负责训练的同事删除了 PVC，存储管理员还能从哪里找回文件？如果这块卷在另一个团队手里重新出现，旧数据会不会一起暴露？回收策略决定了谁该接手后续工作。</p>
+<h3>今日学习目标</h3><p>仅在可丢弃 kind 中使用虚构数据。检查默认供给器为 rancher.io/local-path，再创建独立保留类，绑定后观察声明删除效果。</p><div class="call">提交一份数据生命周期报告，写出谁创建卷、何时绑定、谁保留数据、如何验证恢复。</div>
+<p>合上笔记，先回忆<a href="../day21/tutorial.html">第 21 天</a>的一个问题。三个控制节点失去一个后，集群是否还能接收写入？</p><label>先不要查资料。你会怎样回答开头的问题？<textarea aria-label="先不要查资料。你会怎样回答开头的问题？" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section id="part2"><h2>第二部分　先看整体过程</h2><div class="route"><div>PVC 提出需求</div><div>StorageClass 找供给器</div><div>首个消费者提供拓扑线索</div><div>创建并绑定 PV</div><div>删除使用者及声明</div><div>根据实际 PV 策略回收</div></div><p>StorageClass 指定 provisioner、回收策略和绑定时机。</p><p>动态供给出的 PV 继承创建时的回收策略。</p><p>Retain 会让卷在声明删除后保留，Delete 通常触发底层存储清理。</p><p>local-path 只能模拟本机存储。</p><div class="call">把声明比作租约。退租时仓库是否清空由卷上的规则决定。Retain 留下的卷要人工处理，并不会自由交给下一位申请人。</div></section>
+<section id="part3"><h2>第三部分　逐个拆开讲</h2><h3>3.1　静态供给与动态供给</h3><p>静态方式下管理员先准备一份真实存储和 PV，声明来找匹配项。</p><p>动态方式下用户先提出需求，供给器根据存储类创建存储和 PV。</p><p>StorageClass 名字存在只说明能查到配置，真正处理它的 provisioner 也要运行。</p><p>CSI 是容器编排系统与存储实现之间的标准接口，某些本地供给器采用其他实现。</p><h3>3.2　为什么不早点分配磁盘？</h3><p>想象节点 A 和 B 的本地磁盘互不相通。</p><p>若刚收到请求就固定在 A，使用者因为亲和性只能去 B，挂载就无法完成。</p><p>WaitForFirstConsumer 让卷选择结合调度条件。</p><p>若手写 nodeName 绕过调度器，绑定可能一直等不到正常信号。</p><h3>3.3　删除 PVC 后谁负责清理？</h3><p>Delete 通常由供给器负责清理对应存储；Retain 会保留后端，标为 Released 的 PV 还带着旧申请记录，不能简单当作一块空盘交给其他人。</p><p>先核实数据归属、备份和销毁要求，再由管理员处理。</p><p>修改 StorageClass 不等于自动修改所有已经供给出的 PV。</p><h3>把刚才的概念放在一起比较</h3><table><thead><tr><th>概念或字段</th><th>用来判断什么</th><th>具体怎么读</th></tr></thead><tbody><tr><td>provisioner</td><td>谁响应请求</td><td>实验使用 rancher.io/local-path。</td></tr><tr><td>volumeBindingMode</td><td>何时确定存储</td><td>WaitForFirstConsumer 需要有消费者。</td></tr><tr><td>reclaimPolicy</td><td>声明删除之后怎么做</td><td>看已创建 PV 的实际字段。</td></tr><tr><td>claimRef</td><td>旧绑定的身份记录</td><td>同名新 PVC 的 UID 不同。</td></tr></tbody></table></section>
+<section id="part4"><h2>第四部分　等待消费者的理由</h2><p>有两个可用区，先分配 A 区的卷却把 Pod 调到 B 区，可能无法挂载。</p><p>WaitForFirstConsumer 延后供给，便于将存储拓扑纳入调度决定。</p><samp class="sample">未创建使用者  PVC Pending     PV 尚未供给
+应用已运行    PVC Bound       PV Bound
+删应用        PVC Bound       数据仍在
+删申请        PVC 不存在      PV Released（Retain）</samp>
+<p><b>思考题　</b>为什么不建议在这个场景直接指定 nodeName？</p><details><summary>讲完自己的推理，再看答案</summary>这会绕过常规调度流程，等待调度选择的声明可能一直 Pending。</details>
+<label>你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。<textarea aria-label="你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+
+<section id="part5"><h2>第五部分　动手实验</h2><p>仅在可丢弃 kind 中使用虚构数据。检查默认供给器为 rancher.io/local-path，再创建独立保留类，绑定后观察声明删除效果。</p>
+<p><a href="lab.html">打开独立实验手册 →</a>　正文与手册使用同一组资源，选一处执行即可。手册可记录实际输出。</p>
+<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d28 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d28 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day28&quot;
+cd &quot;$HOME/.cka42/day28&quot;
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><h3 id="step1">实验一　确认本机供给方式</h3><p>只在专用 kind 操作。先看 standard 的 provisioner，再确认没有同名 cka-retain 类。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get sc standard -o yaml</pre></div><small>预期现象示例</small><samp class="sample">provisioner: rancher.io/local-path</samp><h3 id="step2">实验二　创建一份保留型存储类</h3><p>StorageClass 是集群资源，PVC 在 d28。第一次 get pvc 后应观察绑定模式与事件。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: cka-retain}
+provisioner: rancher.io/local-path
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: evidence}
+spec: {storageClassName: cka-retain, accessModes: [ReadWriteOnce], resources: {requests: {storage: 64Mi}}}
+YAML
+k get pvc</pre></div><small>预期现象示例</small><samp class="sample">evidence  Pending 或正在等待首个使用者</samp><h3 id="step3">实验三　启动写入者并确认文件</h3><p>等 writer Ready，读回 proof。启动时写入和读取之间存在极短时间差，必要时再次读取。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k run writer --image=busybox:1.36 --overrides=&#x27;{&quot;spec&quot;:{&quot;volumes&quot;:[{&quot;name&quot;:&quot;v&quot;,&quot;persistentVolumeClaim&quot;:{&quot;claimName&quot;:&quot;evidence&quot;}}],&quot;containers&quot;:[{&quot;name&quot;:&quot;writer&quot;,&quot;image&quot;:&quot;busybox:1.36&quot;,&quot;command&quot;:[&quot;sh&quot;,&quot;-c&quot;,&quot;echo proof &gt;/data/proof; sleep 3600&quot;],&quot;volumeMounts&quot;:[{&quot;name&quot;:&quot;v&quot;,&quot;mountPath&quot;:&quot;/data&quot;}]}]}}&#x27;
+k wait --for=condition=Ready pod/writer --timeout=180s
+k exec writer -- cat /data/proof</pre></div><small>预期现象示例</small><samp class="sample">proof</samp><h3 id="step4">实验四　把真正的 PV 名保留下来</h3><p>变量来自 spec.volumeName。删除声明后无法再通过同一 PVC 取值，先 echo &quot;$pv&quot; 确认非空。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>pv=$(k get pvc evidence -o jsonpath=&#x27;{.spec.volumeName}&#x27;)</pre></div><small>预期现象示例</small><samp class="sample">本步为变量赋值，终端通常无输出</samp><h3 id="step5">实验五　按顺序释放使用者和声明</h3><p>只对这次创建的 writer 和 evidence 执行。确认无其他使用者，再删除申请并观察 PV。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k delete pod writer
+k delete pvc evidence
+k get pv &quot;$pv&quot;</pre></div><small>预期现象示例</small><samp class="sample">pvc-…  Retain  Released</samp><div class="call"><b>验收</b>　能读到 proof。稍候 PV 进入 Released，回收策略为 Retain。保留该实验 PV 直到销毁专用 kind，单删 StorageClass 不会清理它。</div></section>
+<section id="part6"><h2>第六部分　改变一个条件</h2><h3>再申请同名 PVC 就能拿回旧数据吗？</h3><p>不重复申请也不清空 claimRef。对保留 PV 做一次只读审计，查明它记得哪个旧对象。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get pv &quot;$pv&quot; -o jsonpath=&#x27;{.status.phase}{&quot;\n&quot;}{.spec.claimRef.namespace}{&quot;/&quot;}{.spec.claimRef.name}{&quot;\n&quot;}{.spec.claimRef.uid}{&quot;\n&quot;}{.spec.persistentVolumeReclaimPolicy}{&quot;\n&quot;}&#x27;
+k get pvc</pre></div><details><summary>先预测，再对照解释</summary><p>旧 claimRef 包含 UID。新申请即使同名也会有独立身份。保留卷直到销毁课程集群，仅存放虚构数据。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>没有动态供给器，可否手工匹配一份申请？</h3><p>在这个独立练习里创建一个只供 kind 验证绑定逻辑的静态 PV。</p><p>它声明一个全新练习路径，不创建消费者、不读写主机文件。</p><p>生产多节点持久化不要照搬 hostPath。</p><p>先执行 k get pv cka-static-28，若已存在就停止。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: cka-static-28}
+spec:
+  storageClassName: &quot;&quot;
+  capacity: {storage: 256Mi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  hostPath: {path: /tmp/cka-static-28}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: manual}
+spec:
+  storageClassName: &quot;&quot;
+  volumeName: cka-static-28
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 128Mi}}
+YAML
+k get pvc manual
+k get pv cka-static-28</pre></div><small>结果示例</small><samp class="sample">申请 128Mi，绑定到声明容量 256Mi 的 PV；待控制器同步后两者均显示 Bound</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>storageClassName</td><td>显式空字符串表示不使用动态类，与省略后可能被填入默认类不同。</td></tr><tr><td>volumeName</td><td>预先选择 PV，仍要核对申请容量、访问模式和类别。</td></tr><tr><td>capacity</td><td>这里是调度绑定的声明容量。示例 hostPath 本身不提供真实的硬配额。</td></tr><tr><td>Retain</td><td>删除声明后保留原卷身份与数据清理责任。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>申请量更小，剩下的容量会立刻分给第二份 PVC 吗？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get pv cka-static-28 -o jsonpath=&#x27;{.spec.claimRef.name}{&quot;\n&quot;}&#x27;
+k delete pvc manual
+k get pv cka-static-28</pre></div><p>一个 PV 在这种绑定模型里只与一个声明绑定，容量差值不会自动拆分成另一份 PV。</p><p>确认是本次创建且未写入数据的演示对象后，可执行 k delete pv cka-static-28 清理其元数据。</p><p>不要误删原先动态生成的保留卷。</p></details></section>
+<section id="part7"><h2>第七部分　速查与排障</h2><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get pv</td><td>关注 Released、Bound 和各自的回收策略。</td></tr><tr><td>k get sc cka-retain -o yaml</td><td>核实后续供给的默认行为。</td></tr><tr><td>k get pvc</td><td>查看当前名字空间里实际存在的申请。</td></tr></tbody></table><table><thead><tr><th>观察位置</th><th>参考现象</th><th>下一步</th></tr></thead><tbody><tr><td>确认本机供给方式</td><td>provisioner: rancher.io/local-path</td><td>若实现不同，不要照抄本地类。先确认支持动态供给。</td></tr><tr><td>创建一份保留型存储类</td><td>evidence  Pending 或正在等待首个使用者</td><td>若绑定到旧卷，先查 claimRef 与来源，不得随意删除其他数据。</td></tr><tr><td>启动写入者并确认文件</td><td>proof</td><td>未绑定时查看 k describe pvc evidence 和调度事件。</td></tr><tr><td>把真正的 PV 名保留下来</td><td>本步为变量赋值，终端通常无输出</td><td>若变量为空，回到绑定检查，先不要删资源。</td></tr><tr><td>按顺序释放使用者和声明</td><td>pvc-…  Retain  Released</td><td>短时仍是 Bound 则等待同步。若看不到 PV，核查变量、回收策略与实际上下文。</td></tr></tbody></table><p>带着“已有 PV 如何修改回收策略？”阅读 <a href="https://kubernetes.io/docs/concepts/storage/storage-classes/">Kubernetes 官方主题文档</a>，再查 <a href="https://kubernetes.io/docs/concepts/storage/dynamic-provisioning/">动态供给</a>。找出一个需要补充到自己解释里的前提。</p><p class="tip"><b>收尾提醒　</b>保留动态创建的 Released 练习卷到专用集群销毁。不要把原始路径或数据目录作为普通临时文件随意删除。</p></section>
+<section id="part8"><h2>第八部分　Day 28 课后测试</h2><p>先隐藏答案，逐题讲出理由。只猜中结果的题，隔天换个条件再做一次。</p><details><summary>Q1　为什么删除使用中的 PVC 可能卡在 Terminating？</summary><p>保护机制会等使用它的 Pod 释放引用。</p></details><details><summary>Q2　已有 PV 如何修改回收策略？</summary><p>修改该 PV 的 spec.persistentVolumeReclaimPolicy，先核实卷名和数据归属。</p></details><details><summary>Q3　为什么不建议在这个场景直接指定 nodeName？</summary><p>这会绕过常规调度流程，等待调度选择的声明可能一直 Pending。</p></details><details><summary>Q4　删掉 StorageClass 能否代替数据销毁？</summary><p>不能。它主要影响之后的供给，已经创建的后端和 PV 需要单独核实与处理。</p></details><details><summary>Q5　恢复能力要怎样证明？</summary><p>在隔离位置恢复一份副本，核对内容、时间点、权限与应用读写，再记录用时。仅看到 Released 只能证明回收状态。</p></details><div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“Retain 的意思是同名的新申请会自动接手原数据。”</b></p><p>你在清理后重新创建 evidence，期待看到之前写入的 proof，却得到一块空卷。</p><div class="call">向训练任务的使用者说明如何区分“数据还存在”和“当前容器能安全读到数据”。</div><details><summary>先讲一遍，再看参考回答</summary><p>旧 PV 的 claimRef 可能保留旧 UID，新 PVC 使用新的身份。Retain 表示旧后端应保留等待管理员处理，不代表任何同名用户都可自动取得历史数据。先做归属核对和备份，按后端与管理员流程处理，避免把旧文件误交给新任务。</p></details></div><a class="btn" href="lab.html#finish">写下证据与最终解释 →</a></section><p id="notice" class="tip"></p></main><footer><a href="../day27/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day29/tutorial.html">下一天 →</a></footer></body></html>

@@ -1,18 +1,51 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 节点标签与亲和性 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="12" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 12　/　WEEK 2　·　75 分钟　·　kind</div><h1>节点标签与亲和性</h1><p>必须使用某类机器，同时希望靠近数据源，怎样表达强弱条件？</p></div><h2>实验任务</h2><p>先提交一个有硬约束的 Pod，再添加虚拟硬件标签。该标签不提供真实 GPU。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 节点标签与亲和性 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="12" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 12　/　WEEK 2　·　75 分钟　·　kind</div><h1>节点标签与亲和性</h1><p>必须使用某类机器，同时希望靠近数据源，怎样表达强弱条件？</p></div>
+<section><h2>实验任务</h2><p>先提交一个有硬约束的 Pod，再添加虚拟硬件标签。该标签不提供真实 GPU。</p><p><strong>交付物</strong>　用 k explain pod.spec.affinity --recursive 找到 required 和 preferred，写出偏好 SSD 的配置草图。</p><a href="tutorial.html#part3">回到教程查原理</a></section>
+<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
 export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
 kubectl --context kind-cka-lab get nodes
 kubectl --context kind-cka-lab create namespace d12 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
 k(){ kubectl --context kind-cka-lab -n d12 &quot;$@&quot;; }
 mkdir -p &quot;$HOME/.cka42/day12&quot;
 cd &quot;$HOME/.cka42/day12&quot;
-k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>node=$(k get nodes -o jsonpath=&#x27;{.items[0].metadata.name}&#x27;)
-k run infer --image=nginx:alpine --overrides=&#x27;{&quot;spec&quot;:{&quot;nodeSelector&quot;:{&quot;cka.example/board&quot;:&quot;lab&quot;}}}&#x27;
-sleep 4
-k describe pod infer | tail -12
-k label node &quot;$node&quot; cka.example/board=lab
-k wait --for=condition=Ready pod/infer --timeout=150s
-k label node &quot;$node&quot; cka.example/board-
-k get pod infer -o wide</pre></div><section><h2>验收与项目</h2><div class="call">先看到 FailedScheduling，再看到运行节点。删除标签后现有 Pod 仍在。</div><p>用 k explain pod.spec.affinity --recursive 找到 required 和 preferred，写出偏好 SSD 的配置草图。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　两个 GPU 节点各剩 4 卡，单 Pod 请求 8 卡能否成功？</summary>不能，单个 Pod 绑定一个节点，单机必须满足其全部请求。</details><details><summary>02　哪些字段可以避免两个副本落在同一台主机？</summary>可用 required 的 podAntiAffinity，按标签匹配同类副本，topologyKey 设为 kubernetes.io/hostname。单节点第二个副本会 Pending。</details><details><summary>03　把两个条件都设成必需会怎样？</summary>候选集合为空，Pod 会等待满足条件的节点。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>必须使用某类机器，同时希望靠近数据源，怎样表达强弱条件？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day11/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day13/tutorial.html">下一天 →</a></footer></body></html>
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><label>先预测。你会观察哪个对象，什么结果会推翻你的判断？<textarea aria-label="先预测。你会观察哪个对象，什么结果会推翻你的判断？" data-save="plan" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<section><h2>开始操作</h2><h3 id="step1">实验一　提交一个暂时无法安排的任务</h3><p>实验假设独立单节点没有 cka.example/board 标签。node 变量保存在当前 Bash，后面还要用。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>node=$(k get nodes -o jsonpath=&#x27;{.items[0].metadata.name}&#x27;)
+k run infer --image=nginx:alpine --overrides=&#x27;{&quot;spec&quot;:{&quot;nodeSelector&quot;:{&quot;cka.example/board&quot;:&quot;lab&quot;}}}&#x27;</pre></div><small>预期现象示例</small><samp class="sample">pod/infer created</samp><p><b class="caution">如果与你的结果不一致</b>　若集群有多节点或已有同名标签，先确认不会改动其他用途的机器。</p><h3 id="step2">实验二　等待一次调度反馈</h3><p>观察事件里的 selector 或 affinity 相关文字。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>sleep 4
+k describe pod infer | tail -12</pre></div><small>预期现象示例</small><samp class="sample">FailedScheduling … did not match Pod node affinity/selector</samp><p><b class="caution">如果与你的结果不一致</b>　事件未出现时稍候重试，记录 NODE 是否为空。</p><h3 id="step3">实验三　只让机器变得符合要求</h3><p>没有重建 Pod。增加标签后等待调度器重新评估，观察原对象是否开始运行。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k label node &quot;$node&quot; cka.example/board=lab
+k wait --for=condition=Ready pod/infer --timeout=150s</pre></div><small>预期现象示例</small><samp class="sample">node/… labeled
+pod/infer condition met</samp><p><b class="caution">如果与你的结果不一致</b>　仍然等待时核对键值、污点、资源和镜像事件。</p><h3 id="step4">实验四　移除临时标签</h3><p>观察已有绑定是否被解除，随后确认实验标签已清理。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k label node &quot;$node&quot; cka.example/board-
+k get pod infer -o wide</pre></div><small>预期现象示例</small><samp class="sample">infer  1/1  Running  …  cka-lab-control-plane</samp><p><b class="caution">如果与你的结果不一致</b>　若实例消失，核对是否还有人为删除或节点故障。</p></section>
+<section><h2>加练　同一个节点能留住旧实例，还能接纳新的实例吗？</h2><p>在刚删掉标签的环境里提交同样约束，等待事件并比较两者的 NODE。</p><details><summary>独立尝试后查看操作与原因</summary><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k run second --image=nginx:alpine --overrides=&#x27;{&quot;spec&quot;:{&quot;nodeSelector&quot;:{&quot;cka.example/board&quot;:&quot;lab&quot;}}}&#x27;
+k get pod infer,second -o wide
+k describe pod second
+k delete pod second</pre></div><p>旧实例正常，新实例通常 Pending。标签变化影响新决策，这不是重新平衡系统。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>把自然语言写成亲和性清单</h3><p>下面的任务要求运行在 Linux 上，希望机器还有 SSD。</p><p>实验节点没有 SSD 标记也应该可以运行。</p><p>先顺着缩进读一遍，找到权重那一项，再检查它和硬条件是否在同一级。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: Pod
+metadata: {name: prefer-disk}
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - {key: kubernetes.io/os, operator: In, values: [linux]}
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 80
+        preference:
+          matchExpressions:
+          - {key: disktype, operator: In, values: [ssd]}
+  containers:
+  - {name: web, image: &#x27;nginx:alpine&#x27;}
+YAML
+k wait --for=condition=Ready pod/prefer-disk --timeout=150s
+k get pod prefer-disk -o wide</pre></div><small>结果示例</small><samp class="sample">在普通单节点 Linux kind 中，即使没有 disktype=ssd 仍可 Ready</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>required…</td><td>硬性条件下面必须有 nodeSelectorTerms，不能直接在这一层写 key。</td></tr><tr><td>preferred…</td><td>软性条件是带权重的列表，每项都有自己的 preference。</td></tr><tr><td>weight</td><td>当前偏好的相对权重，80 不表示一定有 80% 的任务落在 SSD。</td></tr><tr><td>values</td><td>与 In 配合组成允许的集合，单个值也要写成列表。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>如果把一个表达式写成两个 term，会扩大还是缩小可选范围？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get nodes -L kubernetes.io/os,disktype
+k explain pod.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+k describe pod prefer-disk</pre></div><p>将同一 term 里的两个必需条件拆成两个 term，会从同时满足变成满足其一，通常扩大范围。</p><p>单机可以验证偏好不阻止调度，不能验证多候选机器之间的评分高低。</p></details></section><section><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get nodes --show-labels</td><td>从实际节点找条件，不能只看设备型号的俗称。</td></tr><tr><td>k get pod infer -o yaml</td><td>对比 nodeSelector 和已绑定的 nodeName。</td></tr><tr><td>k describe pod infer</td><td>核对具体调度事件，区分过滤失败与容器失败。</td></tr></tbody></table></section>
+<section id="finish"><h2>核对结果，提交今天的作品</h2><div class="call">先看到 FailedScheduling，再看到运行节点。删除标签后现有 Pod 仍在。</div><p>用 k explain pod.spec.affinity --recursive 找到 required 和 preferred，写出偏好 SSD 的配置草图。</p><label>记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。<textarea aria-label="记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷测试</h2><details><summary>Q1　两个 GPU 节点各剩 4 卡，单 Pod 请求 8 卡能否成功？</summary><p>不能，单个 Pod 绑定一个节点，单机必须满足其全部请求。</p></details><details><summary>Q2　哪些字段可以避免两个副本落在同一台主机？</summary><p>可用 required 的 podAntiAffinity，按标签匹配同类副本，topologyKey 设为 kubernetes.io/hostname。单节点第二个副本会 Pending。</p></details><details><summary>Q3　把两个条件都设成必需会怎样？</summary><p>候选集合为空，Pod 会等待满足条件的节点。</p></details><details><summary>Q4　给节点贴上 gpu=h100 就会让容器有 GPU 吗？</summary><p>标签只描述条件。还需要设备硬件、驱动、设备插件或对应资源分配机制和正确请求。</p></details><details><summary>Q5　匹配两类芯片中的任意一类，同时都要 SSD，该如何写逻辑？</summary><p>同一条件组内写一个芯片 In 两个候选值的表达式和一个 disk In [ssd] 表达式，二者同时成立。</p></details><label>我原来以为… 哪个观察让我改变了想法？<textarea aria-label="我原来以为… 哪个观察让我改变了想法？" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>必须使用某类机器，同时希望靠近数据源，怎样表达强弱条件？</p><p>请用今天的「过滤之后再打分」给一位新人解释。从你亲眼看到的结果讲起，补上一种结果会不同的情况。回看<a href="tutorial.html#part1">最初的预测</a>，把讲不清的地方改写一遍。</p>
+<div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“设置权重 100 就保证落到 SSD 节点。”为什么结果可能不同？</b></p><p>两台节点都通过了硬过滤。你的偏好给 SSD 节点打高分，但它已经承载大量其他工作。最终实例落在了另一台机器。</p><div class="call">列举一个真硬件条件和一个性能偏好，再将两者对调，解释调度失败的代价。</div><details><summary>先讲一遍，再看参考回答</summary><p>偏好权重只是整个调度评分的一部分。还要考虑其他调度插件、配置及候选状态。若业务无法离开 SSD，必须明确表达硬约束，并准备好没有满足条件的节点时长期 Pending 的处理计划。</p></details></div><p class="tip"><b>收尾提醒　</b>检查节点上没有本次临时 cka.example/board 键。删除名字空间不会撤销节点标签。</p><label>最终解释和明天要问自己的问题<textarea aria-label="最终解释和明天要问自己的问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成任务，用证据解释结果，并回答变式题。</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day11/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day13/tutorial.html">下一天 →</a></footer></body></html>

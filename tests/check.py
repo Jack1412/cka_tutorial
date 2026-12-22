@@ -23,6 +23,17 @@ for p in pages:
             assert not target or (p.parent/target).is_file(),(p,href)
             if anchor and not target:
                 assert soup.find(id=anchor),(p,href)
+            if anchor and target:
+                dest=BeautifulSoup((p.parent/target).read_text(),'html.parser')
+                assert dest.find(id=anchor),(p,href)
+    # 两个入口都要保留同一组实验、五道问答与口头答辩。
+    if p!=root/'index.html' and p.parent.name!='day01':
+        assert soup.select_one('#workshop') and soup.select_one('#oral'),p
+        assert [q.text[:2] for q in soup.select('summary') if re.match(r'^Q[0-9]',q.text)]==['Q1','Q2','Q3','Q4','Q5'],p
+        if p.parent.name in ('day36','day40'):
+            assert soup.select_one('.post-exam #oral') and soup.select_one('.post-exam #workshop'),p
+        if p.name=='tutorial.html':
+            assert all(soup.find(id=f'part{i}') for i in range(1,9)),p
     if p.name=='lab.html':
         assert soup.select_one('[data-save=done]') and len(soup.select('textarea'))>=3
     if soup.select_one('#clock'):

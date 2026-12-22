@@ -1,14 +1,14 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 验证 NetworkPolicy 真的生效 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="26" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 26　/　WEEK 4　·　120 分钟　·　虚拟机</div><h1>验证 NetworkPolicy 真的生效</h1><p>为什么同一条拒绝策略在两个集群上表现不同？</p></div><h2>实验任务</h2><p>在 cka-cp 上确认是专用 kubeadm 集群。创建两个带不同标签的客户端，策略前后都测试，避免把网络故障误判为隔离成功。</p><div class="note">仅限第 15 天的一次性虚拟机。核对 hostname、上下文和快照。不同主机的命令分段执行。禁止在宿主机、共享或生产环境操作。</div><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>kubectl config current-context
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 验证 NetworkPolicy 真的生效 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="26" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 26　/　WEEK 4　·　120 分钟　·　虚拟机</div><h1>验证 NetworkPolicy 真的生效</h1><p>为什么同一条拒绝策略在两个集群上表现不同？</p></div>
+<section><h2>实验任务</h2><p>在 cka-cp 上确认是专用 kubeadm 集群。创建两个带不同标签的客户端，策略前后都测试，避免把网络故障误判为隔离成功。</p><p><strong>交付物</strong>　交付变更前后四格通信矩阵，说明怎样额外拒绝出站而保留 DNS。</p><a href="tutorial.html#part3">回到教程查原理</a></section>
+<div class="note">仅限第 15 天的一次性虚拟机。核对 hostname、上下文和快照。不同主机的命令分段执行。禁止在宿主机、共享或生产环境操作。</div><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><label>先预测。你会观察哪个对象，什么结果会推翻你的判断？<textarea aria-label="先预测。你会观察哪个对象，什么结果会推翻你的判断？" data-save="plan" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<section><h2>开始操作</h2><h3 id="step1">实验一　在 cka-cp 建立独立现场</h3><p>先核对主机和上下文，本课必须指向第 17 天的虚拟机。若 d26 已存在，先查已有策略再决定是否继续。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>kubectl config current-context
 kubectl create ns d26
-k(){ kubectl -n d26 &quot;$@&quot;; }
-k run web --image=nginx:alpine --labels=app=web
+k(){ kubectl -n d26 &quot;$@&quot;; }</pre></div><small>预期现象示例</small><samp class="sample">当前上下文指向实验 kubeadm 集群</samp><p><b class="caution">如果与你的结果不一致</b>　若显示 kind-cka-lab，停止并切回虚拟机控制端。</p><h3 id="step2">实验二　准备一个目标和两个客户</h3><p>两个 BusyBox 使用同样镜像、同一空间，只有标签不同。目标是 web，不要把两个客户端也选进 Service。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>k run web --image=nginx:alpine --labels=app=web
 k expose pod web --port=80
 k run friend --image=busybox:1.36 --labels=access=yes -- sleep 3600
 k run other --image=busybox:1.36 --labels=access=no -- sleep 3600
-k wait --for=condition=Ready pods --all --timeout=180s
-for p in friend other; do k exec &quot;$p&quot; -- wget -T 3 -qO- http://web; done
-k apply -f - &lt;&lt;&#x27;YAML&#x27;
+k wait --for=condition=Ready pods --all --timeout=180s</pre></div><small>预期现象示例</small><samp class="sample">三个 Pod condition met</samp><p><b class="caution">如果与你的结果不一致</b>　先用 k get pods --show-labels 验证 yes 和 no 的字符串。</p><h3 id="step3">实验三　先证明双方都能到达</h3><p>逐个发起新请求。只要有一个基线失败，就先排网络，不能进入策略判断。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>for p in friend other; do k exec &quot;$p&quot; -- wget -T 3 -qO- http://web; done</pre></div><small>预期现象示例</small><samp class="sample">两次 Welcome to nginx!</samp><p><b class="caution">如果与你的结果不一致</b>　核实 Calico、CoreDNS 和 web 的就绪端点。</p><h3 id="step4">实验四　执行最小范围的入站策略</h3><p>from 中只允许 access=yes 的同空间 Pod。创建后留出规则下发时间。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: only-friend}
@@ -20,8 +20,36 @@ spec:
     - podSelector: {matchLabels: {access: &quot;yes&quot;}}
     ports: [{protocol: TCP, port: 80}]
 YAML
-sleep 5
+sleep 5</pre></div><small>预期现象示例</small><samp class="sample">networkpolicy.networking.k8s.io/only-friend created</samp><p><b class="caution">如果与你的结果不一致</b>　若报标签类型不符，检查 yes 是否被 YAML 解释成布尔值。</p><h3 id="step5">实验五　同时验证允许和拒绝</h3><p>第二个命令预期失败。完成下方变式后再清理命名空间。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>k exec friend -- wget -T 3 -qO- http://web
+k exec other -- wget -T 3 -qO- http://web</pre></div><small>预期现象示例</small><samp class="sample">friend 返回网页；other 超时或连接失败</samp><p><b class="caution">如果与你的结果不一致</b>　若两者都能访问，查其他允许策略、目标标签和执行插件。若两者都失败，先重查服务自身。</p></section>
+<section><h2>加练　拒绝究竟跟随名字还是跟随标签？</h2><p>在 cka-cp 同一终端将 other 标签改成允许值，重试后再恢复。不要更改策略。</p><details><summary>独立尝试后查看操作与原因</summary><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>k label pod other access=yes --overwrite
+sleep 4
+k exec other -- wget -T 3 -qO- http://web
+k label pod other access=no --overwrite
+sleep 4
+k exec other -- wget -T 3 -qO- http://web</pre></div><p>客户名称没有改变，结果随标签改变。最后一次预期失败。先保留这些对象供下一组实验使用。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>第二条允许规则会覆盖第一条吗？</h3><p>在删除 d26 之前做这次实验。</p><p>原策略只允许 access=yes。</p><p>现在增加另一份独立策略，目标仍然是 web，来源改为 access=no，先预测 friend 是否会失去访问权限。</p><p>所有命令在 cka-cp 同一终端执行。</p>
+<div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: also-other}
+spec:
+  podSelector: {matchLabels: {app: web}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {access: &quot;no&quot;}}
+    ports: [{protocol: TCP, port: 80}]
+YAML
+k get netpol
+sleep 4
+for p in friend other; do k exec &quot;$p&quot; -- wget -T 3 -qO- http://web; done</pre></div><small>结果示例</small><samp class="sample">策略同时存在时两个客户端均应能访问</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>only-friend</td><td>原策略仍然匹配目标，允许的来源没有被第二条策略替换。</td></tr><tr><td>also-other</td><td>第二条独立规则扩大允许集合，针对 TCP 80 的新连接。</td></tr><tr><td>podSelector</td><td>这里的来源键和值都要匹配；同一个命名空间没有该键的 Pod 不在这两条规则中。</td></tr><tr><td>新连接</td><td>对已经建立的连接，各插件行为可能不同。每次 wget 重建连接再判断。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>删除第二条规则，能否恢复到第一轮的结果？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>k delete networkpolicy also-other
+sleep 4
 k exec friend -- wget -T 3 -qO- http://web
-k exec other -- wget -T 3 -qO- http://web</pre></div><section><h2>验收与项目</h2><div class="call">策略前都成功，策略后只有 friend 成功，最后一条预期失败。若两个仍都成功，检查插件和已有放行策略。结束后 kubectl delete ns d26。</div><p>交付变更前后四格通信矩阵，说明怎样额外拒绝出站而保留 DNS。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　同一条 from 项里写 namespaceSelector 与 podSelector 是什么关系？</summary>同一项表示同时满足，拆成两项表示任意命中。</details><details><summary>02　空的 podSelector 选中谁？</summary>作为策略目标时选中该命名空间的所有 Pod。</details><details><summary>03　只测允许的请求成功能否证明隔离？</summary>不能，未授权方必须在基线能访问、策略生效后访问失败。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>为什么同一条拒绝策略在两个集群上表现不同？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day25/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day27/tutorial.html">下一天 →</a></footer></body></html>
+k exec other -- wget -T 3 -qO- http://web</pre></div><p>friend 仍成功，other 再次失败。</p><p>把这次两组和基线合成六格通信矩阵。</p><p>最后可在 cka-cp 执行 kubectl delete ns d26，仅清理本课创建的空间。</p></details></section><section><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get networkpolicy -o yaml</td><td>先看是否存在多条同时放行的规则。</td></tr><tr><td>k get pods --show-labels</td><td>核对策略选中的来源与目的对象。</td></tr><tr><td>k exec friend -- wget -T 3 -qO- http://web</td><td>从应放行的一侧验证服务仍能正常处理请求。</td></tr></tbody></table></section>
+<section id="finish"><h2>核对结果，提交今天的作品</h2><div class="call">策略前都成功，策略后只有 friend 成功，最后一条预期失败。若两个仍都成功，检查插件和已有放行策略。所有加练完成并确认只有本课资源后，再执行 kubectl delete ns d26。</div><p>交付变更前后四格通信矩阵，说明怎样额外拒绝出站而保留 DNS。</p><label>记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。<textarea aria-label="记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷测试</h2><details><summary>Q1　同一条 from 项里写 namespaceSelector 与 podSelector 是什么关系？</summary><p>同一项表示同时满足，拆成两项表示任意命中。</p></details><details><summary>Q2　空的 podSelector 选中谁？</summary><p>作为策略目标时选中该命名空间的所有 Pod。</p></details><details><summary>Q3　只测允许的请求成功能否证明隔离？</summary><p>不能，未授权方必须在基线能访问、策略生效后访问失败。</p></details><details><summary>Q4　允许某个命名空间的特定客户端，两个条件怎么写？</summary><p>在同一 from 列表项内同时写 namespaceSelector 与 podSelector。两个列表项会扩大为或关系。</p></details><details><summary>Q5　把整个空间的出站都隔离以后，为什么数字 IP 可用、域名失效？</summary><p>业务端口可能允许了，而 DNS 请求未被放行。从实际客户端读取 resolv.conf 检查 DNS 目标及协议。</p></details><label>我原来以为… 哪个观察让我改变了想法？<textarea aria-label="我原来以为… 哪个观察让我改变了想法？" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>为什么同一条拒绝策略在两个集群上表现不同？</p><p>请用今天的「一个缩进改变访问范围」给一位新人解释。从你亲眼看到的结果讲起，补上一种结果会不同的情况。回看<a href="tutorial.html#part1">最初的预测</a>，把讲不清的地方改写一遍。</p>
+<div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“新增一条更严格的策略，之前的宽规则就会失效。”</b></p><p>一个管理员给同一目标写了只允许 friend 的策略，另一个团队已有允许全空间的入站策略。结果 other 仍然连得上。</p><div class="call">不要只说“访问被拦了”。说明哪端的哪个方向、哪条选择条件以及一组仍应成功的请求。</div><details><summary>先讲一遍，再看参考回答</summary><p>原生 NetworkPolicy 会汇总同一方向的匹配允许项。窄规则不会覆盖另一份宽授权。需要列出目标上所有生效策略，再核对来源标签、名字空间以及出站限制。若默认网络实现根本不执行策略，则对象即使都正确也不能保证隔离。</p></details></div><p class="tip"><b>收尾提醒　</b>所有对比完成后在 cka-cp 确认 d26 只含本次对象，再清理这个临时空间，保留虚拟机。</p><label>最终解释和明天要问自己的问题<textarea aria-label="最终解释和明天要问自己的问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成任务，用证据解释结果，并回答变式题。</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day25/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day27/tutorial.html">下一天 →</a></footer></body></html>

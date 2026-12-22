@@ -1,0 +1,763 @@
+@2
+假设你已经把推理程序打成镜像。启动时需要一份配置，旁边还有一个采集日志的进程。以前你可能习惯先执行 docker run，再进入容器改文件。换一台机器重新部署时，谁还记得当时改了什么？今天我们要把这份记忆写进一份可以重新提交的文件。
+本地 pod.yaml → API Server 校验 → Pod 对象 → scheduler 绑定节点 → kubelet 启动容器 → status 回报 IP 和就绪状态
+一个 Pod 里面到底有什么？|先想想两台分别运行 nginx 的虚拟机。它们可以同时监听 80，因为各有自己的网络空间。一个普通 Pod 中的两个容器共享 IP、端口空间和回环接口。如果 nginx 已经占用 0.0.0.0:80，第二个进程再绑定同样的 TCP 地址通常会报 Address already in use。让采集器访问 localhost:80 却很方便。两者共用网络，并不代表一方写进 /tmp 的文件另一方也能读到。需要共享文件时，要把同一卷分别挂进两个容器。
+为什么 YAML 里有那么多短横线？|从 apiVersion 和 kind 开始读，它们决定服务器怎样解释这份数据。metadata.name 填名字，metadata.labels 是一组键值；spec.containers 是列表，因此每个容器前有一个短横线。name 和 image 在同一层，描述同一个容器。把 image 写到 spec 下一层，缩进看起来也许很整齐，API 仍会拒绝。用 explain 沿对象结构往下找，比凭记忆数空格可靠。
+文件、对象和进程为什么可能不一致？|在编辑器里把镜像改了，磁盘文件会先变化。只有提交成功，API 对象才可能变化；只有节点执行到位，新的进程才会出现。反过来，用 label 命令修改线上对象不会自动回写本地文件。想知道下次重建会得到什么，必须分别检查文件和现有对象。独立 Pod 的很多规格字段不能原地修改，频繁发版时用 Deployment 管理模板更合适。
+apiVersion: v1;kind: Pod;metadata:;  name: web;spec:;  containers:;    - name: web;      image: nginx:alpine
+apiVersion|决定解析规则|把 Pod 误写成 apps/v1 会找不到对应的资源类型。
+metadata.name|同一空间内的名字|重建时可以复用；UID 由服务器发放，身份可能已变。
+spec.containers[0]|列表的第一项|索引从 0 开始。多个容器时还要核对 name。
+status.podIP|系统观察到的地址|启动初期为空不等于 YAML 丢了字段。
+:1|生成第一份 Pod 文件|在空目录执行，先看右侧重定向把什么写入 pod.yaml。client 模式这一步不会部署应用。|kind: Pod⏎metadata.name → web|若文件为空，先看终端报错，重定向可能已经截断旧文件。
+:3|学会查字段类型|找到 containers 的类型以及 name、image、command 的定义，再对照文件里短横线的位置。|FIELD: containers <[]Container>|若无法查询 OpenAPI，先验证 cluster-info，不要把网络错误当成字段不存在。
+:4|创建并在线上打标签|观察两条命令分别操作什么。apply 读取文件；label 只给已经存在的 Pod 增加键值。|pod/web created⏎pod/web labeled|出现 AlreadyExists 时先确认 d02 中的同名资源归属。
+:6|读出期望值与实际值|等到 Ready 再分别读取镜像和 IP。地址由网络插件分配，不需要与例子相同。|pod/web condition met⏎nginx:alpine⏎10.244.0.5|超时先查 k describe pod web 的 Events，区分没选节点、拉取失败和网络问题。
++谁会记住在线标签？|先检查文件中是否有 lesson，再看集群当前对象。仅在本实验独立 Pod 上做删除和重建。|k get pod web -L lesson -o wide⏎k get pod web -o jsonpath='{.metadata.uid}{"\n"}'⏎grep lesson pod.yaml || echo '文件没有 lesson'⏎k delete pod web⏎k apply -f pod.yaml⏎k get pod web -o custom-columns=UID:.metadata.uid,LESSON:.metadata.labels.lesson|名字仍是 web，UID 改变，未写入文件的 lesson 标签消失。把 lesson: two 加到 metadata.labels 下重新 apply，再验证持久化的版本。
+?已知一个进程只能在另一进程所在主机读取共享目录，是否应该直接把它们拆成两个 Pod？|先确认耦合条件。若必须同节点、共同创建和销毁，可放到同一个 Pod 并挂同一卷。若只需网络通信且要独立扩缩容，可考虑两个工作负载。
+?为什么把 kubectl get pod -o yaml 的结果直接当新建模板会引入麻烦？|其中含 UID、resourceVersion、节点绑定和状态等服务端信息。保留需要的元数据和期望规格，用干净的骨架重新声明。
+@3
+同事说网页打不开。你问他具体报了什么错，他说“好像是网络”。如果现在直接重启容器，短期症状也许消失了，可你可能同时丢掉最有价值的线索。今天我们亲手产生一个成功请求和一个失败请求，看四种 kubectl 操作各自能回答什么。
+get 看当前对象 → describe 查状态与事件 → logs 读进程输出 → exec 在指定容器验证假设 → 回到原请求复测
+先搞清楚你正在看谁|一个 Deployment 可以拥有多个 Pod，一个 Pod 又可能有多个容器。请求由其中一个实例处理，另一个实例的日志里不一定有记录。先用 get pods -o wide 记住名字、IP、节点和重启次数，再选择容器。只看到 Running 就宣布服务正常，等于只确认店里有人，却没问顾客拿到东西没有。
+Events 和访问日志是从哪里来的？|调度器可以记录 Scheduled，kubelet 会记录镜像拉取或探针错误。应用还没启动时也能有这些事件。访问日志却要等 nginx 真的收到请求，并且把日志写到标准输出或标准错误。写入自定义文件的日志不会自动出现在 kubectl logs 里。Events 会聚合、过期，日志也可能轮转，先保存关键时间和路径。
+为什么给 exec 加两条横线？|横线前的选项交给 kubectl，后面的参数原样交给容器内命令。例如 exec web -- wget -S 中的 -S 是 wget 的参数。容器没有 shell 时，强行执行 sh 会失败，却不能据此断定业务进程异常。需要管道时要区分宿主机处理管道，还是在容器内执行 sh -c。今天所有 HTTP 请求都从 web 自己发起。
+客户端取 / → nginx 找到 index.html → HTTP 200 → stdout;客户端取 /missing → nginx 未找到文件 → HTTP 404 → stdout 或 stderr
+get|现在处于哪种状态|先核实命名空间、名字、节点和重启次数。
+describe|为什么可能没启动|从 Conditions、Last State 和 Events 找最近一次异常。
+logs|进程自己说了什么|看时间戳、请求路径、状态码和具体容器。
+exec|一个具体猜测对不对|用只读命令检查配置或发请求，控制观察位置。
+:1|先确认对象能够运行|使用独立 nginx Pod，让两次请求确定落在同一实例。等待条件比固定睡五秒更可靠。|pod/web created⏎pod/web condition met|若等待超时，先跳到最后一组 describe；此时不一定有容器可供 exec。
+:3|做一次成功请求|在 web 内请求 127.0.0.1。-O- 将响应体送到终端，-q 隐藏下载进度。|<title>Welcome to nginx!</title>|遇到 executable file not found 先验证镜像中是否有 wget。
+:4|只改路径制造故障|保持主机、端口和客户端不变，把路径换成不存在的 /missing。看实际状态码，末尾的 echo 只说明命令失败。|HTTP/1.1 404 Not Found|若实际是 connection refused，就没有得到 HTTP 404，先回到监听端口排查。
+:5|把两份证据按时间拼起来|寻找 GET / 和 GET /missing，再对比 Events。你不会因为一次正常处理的 404 就看到一次 Pod 调度失败。|GET / HTTP/1.1  200⏎GET /missing HTTP/1.1  404|记录为空先核对 Pod 名字、容器和应用日志输出位置。
++让一个请求带上可追踪的标记|连续访问同一地址两次，只改变查询参数。用过滤后的日志找出哪条请求来自第二次访问。|k exec web -- wget -qO- 'http://127.0.0.1/?trial=one' >/dev/null⏎k exec web -- wget -qO- 'http://127.0.0.1/?trial=two' >/dev/null⏎k logs web --since=5m --timestamps | grep 'trial=two'|只保留含 trial=two 的记录。此处 grep 和输出重定向在宿主机执行，nginx 容器不必安装 grep。
+?日志里只有 200，用户却说 502，先找什么差异？|对齐请求时间、Host、路径和实际后端实例。入口代理可能在转发前已经返回 502，应用没有收到这次请求。
+?怎么看同一个 Pod 内名为 sidecar 的最近 20 行带时间日志？|执行 k logs web -c sidecar --tail=20 --timestamps。今天的 web 只有一个容器，先用 get 检查名字，再在多容器场景使用。
+@4
+昨天我们把一个 nginx 放进 Pod。如果它被删了，谁来补？现在业务提出另一个要求，平时运行三个副本，低峰时只保留两个。删除一个看起来恰好少一个，为什么几秒钟后又变回了三个？今天用同一个应用验证这两种操作。
+Deployment web → ReplicaSet web-哈希 → 三个独立 UID → 删除一个对象 → 控制器看到缺额 → 新身份补位
+为什么要多一层 ReplicaSet？|想象一次从模型 v1 到 v2 的发布。旧版本还在接请求，新版本刚刚加载。若只知道“总共三个”，就说不清每个版本应该留几个。Deployment 负责在不同模板对应的组之间分配目标，ReplicaSet 控制器负责一组内的活跃副本数。正常稳定时可能只有一个工作组；更新时新旧两组可以并存。
+目标、当前与就绪怎样读？|DESIRED 是控制器希望这组有几个，CURRENT 指已观察到的副本数，READY 说明通过就绪判断的数量。CURRENT 已经是 3，READY 只有 1 时，另外两个可能正在启动或卡在探针，控制器通常不会因为它们未就绪就无限创建更多。要先确定少的是对象还是可服务能力。
+为什么不能靠名字判断重启？|名字方便人查找，UID 才能区分对象的不同生命周期。Pod 里的进程退出后可能在原对象中重启，Pod 被删除后即便手动用相同名字重建，UID 也会更新。排障时把 UID、容器重启次数和所有者放在一起看。标签用于筛选，不直接证明所有权。
+时刻       目标     活跃对象示意;首次稳定    3       A   B   C;删 B 后     3       A       C;完成补位    3       A   D   C;缩到 2      2       A   D      （保留对象仅为示意）
+replicas|期望数量|scale 改这里，删除单个 Pod 不改它。
+ownerReferences|直接所有者|看 Pod 找 ReplicaSet，再往上找到 Deployment。
+UID|不可复用的对象标识|对比两次快照能分辨重启和替换。
+availableReplicas|满足可用条件的副本|可能因就绪和最短就绪时间而落后于目标。
+:1|建立三个副本的基线|等待发布完成，再把每个名字和 UID 的后六位抄下来。|web-…-a  …110a⏎web-…-b  …110b⏎web-…-c  …110c|仅有一个或两个就绪时先排查，基线不稳定会影响后面对照。
+:4|只删除一个活跃对象|命令替换从 app=web 集合取第一项，顺序没有业务含义。只在 d04 且没有其他同标签资源时执行。|pod "web-…-a" deleted|删除请求已完成不代表替补已经就绪，先等待下一步的稳定状态。
+:5|核实名字与身份|将返回的三个 UID 与基线做集合比较。若观察太快，再执行 k get pods，等副本就绪后复查。|两个旧 UID 保留，一个新 UID 出现|若不断更换，查是否还有发布或节点异常，避免把多个因素混在一起。
+:7|把目标改成两个|缩容后先看 DESIRED，再等退出中的对象消失。记录这次是否又有第三个长期存在的副本。|deployment.apps/web  2/2⏎replicaset.apps/web-…  2  2  2|短暂的 Terminating 很常见，若目标又变回 3，要查是否有 HPA 或其他管理程序。
++谁有权补副本？|在同一个命名空间额外创建一个不带 app=web 的独立对象。先读所有者再删除，比较两组结果。|k run solo --image=nginx:alpine⏎k get pods -o custom-columns=NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind⏎k delete pod solo⏎k get deploy,rs,pods⏎k describe rs -l app=web|solo 没有对应控制器，删除后没有替补；web 仍按两个副本维持。若未看到历史事件，以当前所有权和副本数为准。
+?怎样让应用暂时停止，又不丢掉发布声明？|在确认没有自动扩容等其他写入者的实验中，k scale deployment web --replicas=0，再按需要恢复目标值。
+?三个副本都在同一台服务器，能承受这台服务器断电吗？|不能靠这些副本继续提供服务。应有其他可用节点、资源和合适的分散约束，单节点 kind 不能证明跨机容灾。
+@5
+你在两个环境各部署了一套推理服务，正式版和灰度版都叫 web。现在需要查出灰度流量落到了哪些 Pod。靠名字里有没有 v2 来猜，下一次自动发布就可能失效。我们要学会让 Kubernetes 按明确的条件回答。
+当前上下文 → Namespace 限定查找范围 → selector 逐项匹配 → 得到对象集合 → 依赖选择器的控制器重新观察
+名字为什么可以重复？|同一个集群的两个名字空间里可以各有一个叫 web 的 Pod。调用 kubectl 时首先要知道指向哪套集群，其次确认命名空间，最后才是资源类型和名字。Node 和 PersistentVolume 属于整个集群，没有单独的命名空间。把 -n 改成 dev 并不能把一个节点隔离给开发团队。
+标签只是描述，选择器才在提问|假设每个 Pod 都有 app、track、team 三个属性。app=web 选择全部网页实例，track=stable 选择所有稳定版本。把它们用逗号连起来就是同时满足。若希望接纳多个版本，用 track in (stable,canary)。整段表达式用单引号包起来，否则括号会先被 Shell 解释。
+为什么改一个标签会影响服务？|Service 的选择器持续匹配 Pod。原来只匹配蓝色版本，把绿色版本也标为 stable，就可能让两个版本同时进入端点集合，容器完全不用重启。标签还会被网络策略和控制器引用。对 Deployment 下属 Pod 的长期修改要写到模板里，否则下一次替换就会消失。
+对象    app     track     同时匹配 web 和 stable;blue    web     stable    是;green   web     canary    否;job     worker  stable    否
+-n d05|限定作用域|同名对象仍能在另一个空间存在。
+-l app=web|过滤资源|不会给对象新增标签。
+-L track|追加显示列|能看到没有此键的对象，值为空。
+--overwrite|明确允许改已有值|先列出受影响集合再更新。
+:1|建立蓝绿两组|只给两个 Pod 不同的 track，保持镜像和 app 完全相同。|pod/blue created⏎pod/green created|先确认命名空间 d05 为空，重名不应靠覆盖无关对象解决。
+:3|运行集合查询|预测会出现几个名字。再把查询中的 canary 去掉，看看过滤结果如何变化。|blue  app=web,track=stable⏎green  app=web,track=canary|零条结果先去掉一个条件，用 --show-labels 检查大小写。
+:4|改变一个标签|更新 green 的 track，随即按两个等值条件查询。容器版本并没有随标签值变化。|blue   stable⏎green  stable|没有 --overwrite 时已有键值通常会触发冲突。
+:6|确定哪些资源没有空间|观察输出的 NAMESPACED 列。head 只显示前几行，需要看完整列表时移除管道。|NAMESPACED   KIND⏎false        …|不要因为列表片段中没出现 Node 就认为它有空间。
++不存在的标签如何参与比较？|创建没有 track 的第三个实例，逐一比较不等于、键存在和键不存在三个查询。|k run bare --image=nginx:alpine --labels=app=web⏎k get pods -l 'track!=canary' -L track⏎k get pods -l 'track,track!=canary' -L track⏎k get pods -l '!track'|第一条也包含 bare。要排除缺少该键的实例，显式要求 track 存在。最后一条只返回缺键对象。
+?能否仅靠 team 标签阻止其他人读取 Pod？|不能。身份和 API 权限要由认证、RBAC 等控制，网络访问另看 NetworkPolicy。
+?先给 Deployment 打 track=green，为什么用相同条件查 Pod 仍然为空？|Deployment 自己的 metadata.labels 与 Pod 模板标签独立，应检查 spec.template.metadata.labels。
+@6
+假设同一份推理镜像要部署到测试和生产环境。两边的模型地址不同，访问后端还需要各自的凭据。你愿意每改一个地址就重新构建一个几 GB 的镜像吗？我们把镜像、非敏感配置、敏感值和访问入口拆成四份独立资源。
+ConfigMap / Secret → Pod 模板中的引用 → 新容器环境变量 → nginx 进程；Service → 按 app=web 选择就绪后端
+为什么要区分 ConfigMap 与 Secret？|两者都能保存键值。普通开关、地址适合 ConfigMap，令牌和密码应走 Secret 及相应权限管理。Secret 的 data 用 base64 表示任意字节，能解码回来，保护依赖访问控制、存储加密与使用方式。实验里的字符串是虚构的。日常工作还要考虑命令历史、日志和代码仓库的泄露风险。
+环境变量是在什么时候读的？|节点创建容器时解析引用，进程启动时得到一份环境。更新 ConfigMap 的 data 并不会自动更新 Deployment 的 Pod 模板，原进程也不会重新从 API 拉取变量。rollout restart 给模板增加一次变化，让新 Pod 再读一遍。普通配置卷往往最终更新，但 subPath 挂载不会自动刷新，应用还要重新读取文件。
+入口能不能保持不变？|Service 根据选择器追踪后端，后端 Pod 被替换也可以保留同一个服务名称。注意 nginx 不会因为环境里多了 COLOR 就自动把网页改成蓝色。本实验以 printenv 验证注入，以 Service 与端点验证流量入口，分别回答两个问题。
+09:00  ConfigMap=blue    进程 A=blue;09:05  ConfigMap=green   进程 A=blue;09:06  滚动替换中         进程 A=blue / B=green;09:08  全部替换完成       进程 B=green
+--from-literal|创建一个键|只用练习值，多个键可多次指定。
+set env --from|生成变量引用|查看模板中的 valueFrom，区分字面值与引用。
+configMapKeyRef|指定对象及键|名称正确但键错误同样会影响创建。
+rollout restart|触发 Pod 模板更新|等待 rollout status 成功后再测。
+:1|创建配置和演示凭据|普通开关名 COLOR，模拟敏感键 DEMO_KEY。两个对象与 Pod 放在同一命名空间。|configmap/settings created⏎secret/demo created|不要把真实密码加入命令历史，查看 Secret 时只看元数据与键名。
+:3|让两个来源进入模板|先创建 web，再加入两个引用，最后建立 80 端口的入口。连续的模板修改可能出现多个短暂的 ReplicaSet。|deployment.apps/web … updated⏎service/web exposed|set env 若报告重名，核对两个来源中是否有重复键。
+:7|验证初始进程|等待最终版本。只输出颜色，通过 test 的退出状态验证演示键是否非空。|deployment "web" successfully rolled out⏎blue|若变量为空，查看 k describe deploy web 列出的引用和 Pod 事件，不打印 Secret 内容。
+:9|只更新源对象|patch 后立即读取旧进程。先猜颜色，再核对 ConfigMap 自己的值。|configmap/settings patched⏎blue|若已是 green，查是不是有外部控制器或者刚发生 Pod 替换。
+:11|让新进程重新求值|restart 后等到滚动更新完成，再读一次环境，检查 Service 的名称和地址是否变化。|deployment.apps/web restarted⏎green|仍旧为 blue 时检查是否选到其他对象，以及变量是否被显式值覆盖。
++把生效时刻和 UID 放在一起|做一次反向切换。每次都记下当前 Pod 身份、环境和入口，区分源数据变化与进程替换。|k get pods,svc -o wide⏎k patch cm settings --type merge -p '{"data":{"COLOR":"blue"}}'⏎k get cm settings -o jsonpath='{.data.COLOR}{"\n"}'⏎k exec deploy/web -- printenv COLOR⏎k rollout restart deploy/web⏎k rollout status deploy/web --timeout=180s⏎k get pods,svc -o wide⏎k exec deploy/web -- printenv COLOR|源变为 blue 时进程仍为 green，替换后为 blue。服务的 ClusterIP 保留。对比模板引用比对比网页颜色更直接。
+?同一份配置要严格回滚，为什么只 undo Deployment 可能不够？|如果模板仍引用同名 ConfigMap，读取的仍是最新值。用不可变的版本化配置名并保留旧对象，才能随模板切换。
+?进程需要一个文件路径，可以直接把整个文件塞进环境变量吗？|通常把对应键投射到卷，给容器挂载目录更自然。再核对权限、是否覆盖原目录、变更后的读取方式。
+@7
+假设你要向另一个团队交付网页服务，对方只愿意记住一个地址，不接受每次发版后重新修改配置。你答应提供 portal:8080，容器却默认监听 80。今天把前六天学过的对象组合起来，用真正的调用方检验承诺。
+check 客户端 → 解析 portal → ClusterIP:8080 → 就绪端点 PodIP:80 → HTTP 响应 → 第二次独立请求
+从客户写下的地址倒着设计|portal 是同名空间内的 Service 名称，8080 是对客户端承诺的 port。后端 nginx 的 80 填在 targetPort 里。镜像里实际监听什么要靠进程验证。expose deployment 会从目标推导选择器，创建后仍要检查 selector 与模板标签，尤其是手写 YAML 时。
+为什么 endpoints 比 Running 更接近答案？|Pod Running 说明运行阶段，不能直接说明它会被某个 Service 选中。EndpointSlice 控制器根据选择器等信息维护后端记录。读取地址、端口与 ready 条件，可以区分没有匹配、匹配但不就绪、转发端口错误。即使端点记录正确，仍要做一次真实请求。
+删除副本能证明哪些可用性？|第一个客户端成功后删除一个副本，等待恢复再启动第二个客户端。它能说明替换前后服务名仍可用，无法证明切换过程零失败。若要证明没有观察到中断，必须连续发起独立请求并同时记录时间、请求总数、错误数及间隔。即使全成功，也只能说明这段采样没有捕捉到失败。
+Deployment portal → ReplicaSet → A:80 + B:80;Service portal:8080 → A:80 / B:80;删除 A，等待补位;Service portal:8080 → B:80 / C:80
+副本约束|两个可用|检查 availableReplicas 与 Pod READY。
+入口约束|固定名字和端口|读取 Service 的 ClusterIP、port 和 targetPort。
+端点约束|新旧后端正确交接|核对 Pod IP 与 EndpointSlice 地址，不依赖名字相似。
+业务约束|调用者获得正确内容|保留两个客户端的响应与退出状态。
+:1|先写验收条件再发布|15 分钟内建立目标对象。预测 expose 从 Deployment 选出的 app 标签是什么。|deployment.apps/portal created⏎service/portal exposed|先查 k get svc portal -o yaml，避免把 8080 和 80 对调。
+:3|检查转发名单|发布完成后记录两个 Pod 地址，核对哪一个端口出现在 EndpointSlice 中。|PORTS  ENDPOINTS⏎80     10.244.0.5,10.244.0.6|地址为 none 时查 k get pods --show-labels，并稍候等待控制器同步。
+:5|让临时客户端只访问一次|Never 使这个执行完 wget 的 Pod 停留在终止状态，之后仍能读取日志。|<title>Welcome to nginx!</title>|Completed 在这里是成功。Error 则查 k logs check 和退出码。
+:7|人为替换一个后端|仅删除 app=portal 的一个副本。观察原来的 Service 对象继续存在，新副本获取自己的地址。|pod "portal-…" deleted⏎deployment "portal" successfully rolled out|状态可能短暂滞后，再核对实际就绪地址后继续。
+:9|从新客户端复测|使用不同 Pod 名，排除只读到上一次请求的旧日志。|<h1>Welcome to nginx!</h1>|遇到解析失败先查 Service 是否还在 d07，随后检查 CoreDNS。
++你能为“切换期间可访问”提供多强的证据？|启动一个持续请求的实验客户端，等首次返回后删除一个 web 副本。记录采样总数及失败行，不预设一定零中断。|k run stream --image=busybox:1.36 --restart=Never -- sh -c 'for i in $(seq 1 20); do date; wget -T 2 -qO /dev/null http://portal:8080 && echo OK || echo FAIL; sleep 1; done'⏎k wait --for=condition=Ready pod/stream --timeout=120s⏎k delete pod "$(k get pods -l app=portal -o jsonpath='{.items[0].metadata.name}')" --wait=false⏎k logs -f stream|按实际 OK 与 FAIL 计数，标明大约一秒一次。若未覆盖删除时刻，说明缺少这段证据，不能凭前后两次成功填补。
+?为什么要用集群内客户端而不是浏览器访问 portal？|集群短域名和虚拟 IP 的解析路由在 Pod 内配置，普通宿主机不一定具备相同条件。
+?只有一个后端返回欢迎页，能否确认另一个也正常？|还不能。逐一访问就绪 Pod IP 或给响应加实例标记，再核对请求来源和日志。
+@8
+模型服务要从 v1 升到 v2，新模型需要两分钟才能加载，服务器只剩一个额外位置。能把三个旧实例一起停掉吗？如果新镜像的标签拼错了，你又想保住正在响应的旧实例，发布过程该怎样安排？
+修改 Pod 模板 → 新 ReplicaSet 出现 → 逐步增加新副本 → 根据可用数减少旧副本 → 新版接管或回滚
+一次更新是谁在做？|把 Deployment 当成一份含版本的计划。原来两个实例都来自模板 A。你只改一处 image，模板就变成 B，Deployment 控制器为它找到或创建对应的 ReplicaSet。此时 get rs 可能同时出现两组，哈希不同。新容器运行在新的 Pod 里，旧容器不会在原地换掉镜像文件。
+容量差一份，会发生什么？|2 个期望副本，maxUnavailable=0，maxSurge=1，允许多开一个新实例但不能主动让可用数低于两个。若新实例无法拉取镜像，旧组仍可以保留两个。若剩余资源放不下第三个，即便镜像完全正确，发布也会停在 Pending。这时应先读事件，再决定是否需要回退。
+rollout undo 究竟恢复了什么？|旧 ReplicaSet 缩到 0 后仍可能保留模板供回滚。undo 把历史模板重新作为当前期望，系统再执行一次协调。修订号可以继续增加，旧实例的临时文件、数据库结构、同名配置的历史值都不在回滚保证之内。生产操作前要看 history，确认可退回的版本。
+阶段     旧组可用   新组可用   新组等待;初始        2          0         0;拉取失败    2          0         1;回滚后      2          0         0
+maxSurge|允许的额外规模|百分比向上取整，终止中实例可能还占资源。
+maxUnavailable|允许减少的可用数|百分比向下取整，不能和前者同时设为 0。
+revisionHistoryLimit|保留旧组数量|历史被清理后可能没有所需修订。
+progressDeadlineSeconds|进展判定|超过期限会报告失败，不能假设自动回滚。
+:1|先拿到稳定版本|等待两个可用实例，写下正确的镜像标签。|deployment "api" successfully rolled out|旧版本本身都没就绪时不要注入故障。
+:3|明确发布预算|patch 只动滚动策略。用 k get deploy api -o yaml 找到两个整数。|deployment.apps/api patched|遇到策略类型为 Recreate，先核对是否在本课新建的 api。
+:4|向不存在的版本发布|故意让更新超过客户端的 25 秒等待。观察两组副本，新组通常有一个拉取失败的 Pod。|timed out waiting for the condition⏎旧组 READY=2，新组 READY=0|超时只表示命令不再等待。查 k describe pods，确认具体错误。
+:6|选择历史版本|观察有几个 revision，必要时执行 k rollout history deploy/api --revision=1 查看旧模板。|REVISION  CHANGE-CAUSE⏎1         <none>⏎2         <none>|没有记录 CHANGE-CAUSE 仍可能有可用修订。
+:7|回滚并等待稳定|重新核对当前镜像与可用数，不能只读到 rolled back 就关掉终端。|deployment.apps/api rolled back⏎deployment "api" successfully rolled out|若仍未通过，比较目标模板和所有 Pod 的镜像。
++只改副本数会增加修订吗？|在稳定版本上对比 scale 前后的 history 和 ReplicaSet 名字。|k rollout history deploy/api⏎k scale deploy/api --replicas=3⏎k rollout status deploy/api --timeout=150s⏎k get rs⏎k rollout history deploy/api⏎k scale deploy/api --replicas=2|原有组的规模发生变化。没有新模板时通常不会增加修订，回滚时留下的旧组仍可能显示。
+?两个服务都用 latest，仓库更新了 tag，现有 Deployment 会主动换容器吗？|仅变更仓库指向不会改变 Pod 模板。使用明确版本或摘要，让发布和回退可核对。
+?期望 5 个副本，两个百分比都是 25%，最多额外几个，最少可用几个？|允许额外 2 个，最多不可用 1 个，正常滚动预算要求至少 4 个可用。外部故障仍可能突破预算。
+@9
+你想在每台 GPU 服务器采集温度，同时维护三个有固定编号的数据服务。集群增加第 4 台节点，采集器应该自动多一个，数据服务却仍应保持三个。把两者都写成 replicas=3 会产生什么问题？
+节点集合变化 → DaemonSet 重新评估符合条件的节点 → 节点级 Pod；StatefulSet 副本目标 → 有序编号 → 无头服务提供名称
+为什么日志采集器不能只设置几个副本？|普通 Deployment 即使副本数恰好等于节点数，也可能在同一节点放下两个。DaemonSet 关注的是每台符合条件的节点。新节点符合选择条件时控制器就需要一个新 Pod；节点不再匹配时也可能移除相应 Pod。排查采集缺口先比较 DESIRED 与合格节点集合。
+数据库实例名字有什么特别？|StatefulSet 的默认序号从 0 开始。如果 db-0 退出，替补还叫 db-0。这个名字可供其他成员配置对端，但 Kubernetes 对象的 UID 会改变，IP 也可能改变。默认 OrderedReady 管理顺序下，db-0 未就绪可能导致 db-1 还没有创建。看到少一个实例时先检查前一个序号。
+无头 Service 为什么写 None？|普通 Service 借助一个虚拟 IP 暴露后端。无头 Service 的 clusterIP 明确设为 None，配合 serviceName 和就绪端点，客户端可以解析到成员地址。固定名称是网络身份；要保住数据还得有对应的 PVC。三份 nginx 即使名字像数据库，也不会自动得到复制、选主和一致性能力。
+节点新增前  node-a: agent   node-b: agent;节点新增后  node-a: agent   node-b: agent   node-c: agent;服务副本始终  db-0.peer   db-1.peer
+DESIRED|DaemonSet 应覆盖的节点数|先确认节点选择条件和污点。
+serviceName|成员域名的服务部分|必须与本实验的 peer 对应。
+podManagementPolicy|启动与缩减顺序|缺省 OrderedReady，Parallel 有不同顺序。
+volumeClaimTemplates|每个序号独立申请存储|本实验故意不配置，用来划清身份与数据的区别。
+:1|查真实的节点级应用|寻找 kube-proxy 等 DaemonSet，对比 DESIRED、CURRENT 与 READY。|kube-proxy  1  1  1|单节点上只能看出一份，不能据此断言所有控制器行为相同。
+:2|同时提交服务与工作负载|三个短横线分隔两个对象。上下两份清单通过 peer、app=db 与模板标签对应。|service/peer created⏎statefulset.apps/db created|若选择器与模板不符，先看服务端的 matchLabels 错误。
+:20|记录原身份|默认顺序下要等前一个就绪。记下两个 UID，随后只删除 db-0。|db-0  UID甲⏎db-1  UID乙|db-1 未创建时先 k describe pod db-0。
+:22|检查替换后的编号|如只看到一行，稍候再取一次。比较名字和 UID 两列。|db-0  UID丙⏎db-1  UID乙|在新实例出现前遇到 NotFound 是过渡状态，查看 k get sts db。
++从成员名查到实例地址|在同一命名空间查整个服务与单一成员，再对照 Pod IP。|k rollout status sts/db --timeout=180s⏎k get pods -o wide⏎k run dns --image=busybox:1.36 --restart=Never -- sh -c 'nslookup peer.d09.svc.cluster.local; nslookup db-0.peer.d09.svc.cluster.local'⏎k logs -f dns --pod-running-timeout=120s|正常时 peer 可列出多个就绪地址，db-0.peer 对应特定序号。刚重建后 DNS 负缓存可能短暂影响查询。
+?扩容集群后新节点缺采集器，先查什么？|查看 DaemonSet 的 nodeSelector、亲和性、容忍与新增节点标签，再看该节点是否已有待调度的副本。
+?StatefulSet 可以直接当作数据库备份吗？|不可以。稳定身份与存储编排无法替代数据复制、备份和实际恢复验证。
+@10
+每天凌晨要生成一份训练集统计报表。任务跑完退出 0 是好事，放在普通 Deployment 下却可能一遍遍重跑。你需要分别表达什么时候开始、什么叫成功、失败能重试几次，以及数据准备必须先于主进程这四件事。
+CronJob 计算触发时刻 → 创建 Job → Job 管理一次或多次 Pod 尝试 → 初始化完成 → 主容器退出 → Job 记录完成
+先分清退出和失败|长期服务希望进程持续运行，批处理则希望产出后退出。Job 以所需成功次数为目标，completions 指要完成多少份，parallelism 表示允许并行的规模。restartPolicy=Never 时一次失败后可能出现一个新 Pod；OnFailure 则可能在原 Pod 内重启容器。不要只数 Pod 名字就判断执行次数。
+把时间写进五个格子|*/5 * * * * 分别代表分钟、小时、月内日期、月份、星期。它表示每逢分钟数为 5 的倍数触发，和上次结束后等待 5 分钟不同。涉及跨时区报表时，应显式检查 spec.timeZone。定时控制器可能错过或重复某次执行，按业务日期建立唯一输出键可以避免重复记账。
+为什么要把准备过程分离？|下载配置、校验模型和生成索引都可能阻塞服务。普通 init 容器按顺序运行并成功退出后，主容器才能开始。两个镜像的根文件系统不同，初始化容器写入的结果应落在双方挂载的卷上。这个顺序不适用于作为可重启边车的特殊 init 用法。
+00:00   报表 A 开始;00:05   触发 B，此刻 A 仍在运行;00:08   报表 A 结束;00:10   下一次调度时刻
+Allow|可重叠|写同一结果文件可能冲突。
+Forbid|同一计划不并行|错过的时刻是否补跑还要看截止时间。
+Replace|新任务替换旧任务|处理中断时要能处理部分写入。
+backoffLimit|重试预算|进程持续报错时不要无限重试。
+:1|写计划并暂停|只演示调度规则，不等五分钟。创建与暂停之间若正逢触发时刻，先看是否已有额外 Job。|cronjob.batch/report created⏎cronjob.batch/report patched|表达式要加引号，避免星号被 Shell 展开。
+:3|从模板手工执行一次|manual Job 独立创建，因此暂停 CronJob 也能主动测试模板。|job.batch/trial condition met⏎日期与 done|若没有完成，用 k get pods -l job-name=trial 查失败实例。
+:6|把准备结果交给主容器|writer 和 reader 都挂载 data。writer 退出后，reader 才读取 result。|pod/handoff created|若显示 Init:Error，先核实写入路径和权限。
+:24|读取指定容器输出|reader 很快结束，若日志请求早于容器启动，查看状态后再执行 k logs handoff -c reader。|ready|没有输出时对照 initContainerStatuses 与 containerStatuses，判断失败阶段。
++把完成时间和启动时间排成一条线|先确认 handoff 已成功。查看写入者最后结束时间与读取者启动时间，然后对照 Job 的成功数。|k get pod handoff -o jsonpath='{.status.initContainerStatuses[0].state.terminated.finishedAt}{"\n"}{.status.containerStatuses[0].state.terminated.startedAt}{"\n"}'⏎k get job trial -o custom-columns=OK:.status.succeeded,FAILED:.status.failed⏎k get cronjob report|writer 完成不晚于 reader 启动，秒级精度可能显示相同时间。trial 可以成功而 report 仍是暂停状态。
+?要完成 12 份独立切片，最多同时运行 3 份，应该设置什么？|设置 completions=12、parallelism=3。切片对应关系还要用 Indexed 模式或应用自己的任务队列。
+?在 Pod 中用 sleep 300 循环替代定时任务，重启时有什么差别？|循环的时间基准可能漂移，过程重启会重置计时；CronJob 按计划建立独立的 Job 记录，也需要处理遗漏和重复。
+@11
+一台 8 核机器的监控只显示用了 1 核，另一个请求 2 核的任务却一直排队。与此同时，已有业务实际只用了 100m CPU，自动扩容器却想要更多副本。这三个数字看起来矛盾，原因是三个组件各自在算不同的账。
+声明 requests → 调度器检查节点余量 → 节点执行限制 → 采集实际用量 → HPA 对比目标 → 修改工作负载副本
+100m 和 100Mi 差在哪？|CPU 的 m 是千分之一核，100m 约等于 0.1 核。内存的 Mi 是二进制单位，1 MiB 等于 1024 乘 1024 字节。不要把 400m 内存当成 400Mi。看节点时先找 Allocatable，再减去已经安排的请求。多容器普通 Pod 的请求通常要相加，初始化资源与 Pod 开销另有计算规则。
+为什么 CPU 忙和内存超限表现不同？|CPU 时间可以被分配到下一段，超过限制的容器可能被节流，接口开始变慢。内存无法用同样方式排队，内核在内存压力下可能结束进程。requests 用于调度和资源分配判断，容器允许在有余量时用到高于请求的资源。只给 limits 时还要检查最终对象是否被默认填入了 requests。
+亲手算一遍 HPA|假设两个相同副本都请求 200m，各使用 100m，平均利用率 50%。目标为 40%，理想规模是 2×50÷40=2.5，向上取整得到 3。若每个副本请求改成 400m，使用量仍是 100m，比率变为 25%。系统还会处理最小副本、稳定窗口、容差和缺失指标，算术结果不能直接当作下一秒的实际副本数。
+每个副本  request=200m   usage=100m;利用率    100 / 200 = 50%;目标      40%   当前副本 2;建议      ceil(2 × 50 / 40) = 3
+requests.cpu|调度与利用率分母|无明确请求可能无法计算相对目标。
+limits.cpu|运行时上界|CPU 节流可能表现为延迟升高。
+limits.memory|内存边界|查 OOMKilled 时还要看节点压力。
+TARGETS|当前指标和目标|unknown 需要查数据来源，不能按 0 计算。
+:1|为两个实例设预算|每份请求 200m 与 32Mi。发布稳定后总请求为 400m 与 64Mi，不包含额外开销。|deployment.apps/web created⏎deployment.apps/web resource requirements updated|修改资源会触发新模板发布，短时副本变化不等于 HPA 工作。
+:3|给扩容器设边界|核对客户端支持 --cpu，当前课用 1.37。先保底两个、上限五个。|horizontalpodautoscaler.autoscaling/web autoscaled|若提示 unknown flag，用 k autoscale --help 和版本核实，不随意改变指标语义。
+:5|先看对象，再看控制器能否计算|读取 Conditions 与 Events，找 ScalingActive 和 AbleToScale。|web   Deployment/web   cpu: <unknown>/40%   2   5|刚启动先等待采样周期。长期 unknown 要查请求值与指标 API。
+:7|检查指标链路|没有安装 metrics-server 时这一步可能明确失败，记录现象即可，后续第 35 天补测。|CPU(cores)  MEMORY(bytes) 或 Metrics API not available|有 APIService 也要检查 Available 与后端日志。
++同一份用量，改变哪个字段会影响分母？|先记录当前请求，再只改 CPU limit，最后读取 HPA 的指标类型。|k get deploy web -o jsonpath='{.spec.template.spec.containers[0].resources}{"\n"}'⏎k set resources deploy/web --limits=cpu=700m,memory=128Mi⏎k rollout status deploy/web --timeout=180s⏎k get deploy web -o jsonpath='{.spec.template.spec.containers[0].resources}{"\n"}'⏎k get hpa web -o yaml|原请求仍为 200m，新的限制为 700m。目标利用率的分母仍看请求。没有指标时只能证明配置，不声称已观察到自动扩容。
+?当前 4 副本，利用率 90%，目标 50%，上限 5，理想值与上限分别是多少？|向上取整 7.2 为 8，最高只允许 5。还会受伸缩行为策略等限制。
+?Pod 请求 250m，实际用了 400m，这一定是配置失效吗？|请求不等于上限。再看 limits、节点余量和采样窗口，不能单凭超过请求认定异常。
+@12
+你有两种训练服务器，一类带特定加速器，另一类离数据缓存更近。任务必须使用指定硬件，同时希望优先读取本地数据。若把两个条件都写成必需，可能有机器能跑却没法调度。今天要把“必须”和“尽量”翻译成调度器听得懂的规则。
+节点标签 → nodeSelector 与 required 过滤 → preferred 对候选节点评分 → 调度绑定 → 运行中标签可能变化
+选择节点的三种说法|nodeSelector 是最直接的等值匹配，写多个键时必须全部满足。nodeAffinity 可以表达某个标签属于一组值、键是否存在及数值比较。nodeSelector 与硬亲和性同时存在时，需要两者都通过。preferred 只是评分的一部分，权重高也不能越过硬过滤。
+怎么读懂很长的字段名？|把 requiredDuringSchedulingIgnoredDuringExecution 从中间拆开。调度时要求满足；已经运行后，即使节点标签不再匹配，也不会仅因这条规则而主动驱逐。假如你在节点下线前只删除了标签，老任务可能仍然占用设备。需要迁移时应另做排空计划。
+机器属性和邻居属性有什么区别？|nodeAffinity 看机器的标签。podAffinity 和 podAntiAffinity 先按标签找到其他 Pod，再用 topologyKey 表达要靠近或远离哪个拓扑域。按 hostname 强制两个副本分开时，单节点集群的第二个副本可能永远没有位置。按区域分散则要确保节点真的带有区域标签。
+nodeSelectorTerms;  条件组 1    GPU=h100 且 disk=ssd;       或;  条件组 2    GPU=h200 且 region=east
+In|属于给定集合|配合 values 指定候选值。
+Exists|只要求键存在|不需要提供 values。
+nodeSelectorTerms|多个备选条件组|组间是或，组内表达式通常是且。
+topologyKey|定义亲和性比较的域|主机和可用区的粒度不同。
+:1|提交一个暂时无法安排的任务|实验假设独立单节点没有 cka.example/board 标签。node 变量保存在当前 Bash，后面还要用。|pod/infer created|若集群有多节点或已有同名标签，先确认不会改动其他用途的机器。
+:3|等待一次调度反馈|观察事件里的 selector 或 affinity 相关文字。|FailedScheduling … did not match Pod node affinity/selector|事件未出现时稍候重试，记录 NODE 是否为空。
+:5|只让机器变得符合要求|没有重建 Pod。增加标签后等待调度器重新评估，观察原对象是否开始运行。|node/… labeled⏎pod/infer condition met|仍然等待时核对键值、污点、资源和镜像事件。
+:7|移除临时标签|观察已有绑定是否被解除，随后确认实验标签已清理。|infer  1/1  Running  …  cka-lab-control-plane|若实例消失，核对是否还有人为删除或节点故障。
++同一个节点能留住旧实例，还能接纳新的实例吗？|在刚删掉标签的环境里提交同样约束，等待事件并比较两者的 NODE。|k run second --image=nginx:alpine --overrides='{"spec":{"nodeSelector":{"cka.example/board":"lab"}}}'⏎k get pod infer,second -o wide⏎k describe pod second⏎k delete pod second|旧实例正常，新实例通常 Pending。标签变化影响新决策，这不是重新平衡系统。
+?给节点贴上 gpu=h100 就会让容器有 GPU 吗？|标签只描述条件。还需要设备硬件、驱动、设备插件或对应资源分配机制和正确请求。
+?匹配两类芯片中的任意一类，同时都要 SSD，该如何写逻辑？|同一条件组内写一个芯片 In 两个候选值的表达式和一个 disk In [ssd] 表达式，二者同时成立。
+@13
+公司把一批 GPU 节点留给训练团队，却仍有不需要 GPU 的网页服务跑上去。昨天的标签能够告诉训练任务往哪里去，却不能阻止其他 Pod 也选这批机器。今天从相反方向考虑，能否让节点声明自己不愿接纳哪类任务？
+节点声明污点 → 调度器逐一检查容忍 → 仍有不能容忍的硬污点则过滤 → 其余约束和评分继续执行
+把一条污点拆成三个部分|以 reserved=lab:NoSchedule 为例，reserved 是键，lab 是值，NoSchedule 是效果。容忍的 Equal 要比较键和值，Exists 可以只比较键。指定效果后还要匹配效果。节点上有两条硬污点，容忍其中一条并不抵消另一条。
+已有 Pod 会怎样？|NoSchedule 对未来的调度起作用。PreferNoSchedule 表达软偏好。NoExecute 还会影响已运行的 Pod，未容忍时可能触发驱逐；tolerationSeconds 可以给对应 NoExecute 容忍设置时间。本课只在独立 kind 节点上使用 NoSchedule，避免把控制面依赖的应用驱逐出去。
+怎样安排一组专用机器？|给专用节点贴用途标签，同时加上 NoSchedule 污点。训练 Pod 加容忍，允许进入；再写 nodeSelector 或硬亲和性，要求去目标机器。若还要用一张 GPU，应声明对应的扩展资源。许可、位置和容量是三个不同判断，缺一个都可能产生意外结果。
+节点 A  reserved=lab:NoSchedule;普通 Pod  无容忍                → A 被排除;训练 Pod  有容忍                → A 可继续参加筛选;训练 Pod  有容忍 + 要求 lab 标签 → 还要核实节点标签
+NoSchedule|拒绝新的不匹配调度|现有 Pod 不会仅因此退出。
+PreferNoSchedule|尽量避免|没有其他选择时仍可能分配。
+NoExecute|影响运行中实例|要考虑驱逐和容忍时长。
+Exists|按键匹配|省略键的宽泛容忍需要谨慎。
+:1|给课程节点加临时污点|先核实这是你的独立节点，且没有同名键。保留当前终端。中断时也要执行最后一组移除命令。|node/… tainted|已有同名污点时停止，不能直接覆盖原规则。
+:3|提交两个相同镜像|只让 allowed 声明容忍，比较两个 Pod 的调度结果。|pod/normal created⏎pod/allowed created|如果都运行，检查是否有其他节点或准入组件追加了容忍。
+:5|找出不能安排的具体理由|等待允许的实例就绪后查看普通实例事件。只根据 Pending 猜原因是不够的。|allowed  1/1 Running⏎normal   0/1 Pending⏎untolerated taint|allowed 也 Pending 时逐项对照键、值、effect 和其他资源要求。
+:8|移除污点并回归验证|删除规则的命令末尾有减号。原先卡住的 normal 不需要重新提交。|node/… untainted⏎pod/normal condition met|若终端丢失变量，先 k get nodes 查准确名字再恢复。
++容忍是不是要求必须存在污点？|在已经清理过的节点上，读取 allowed 的容忍和节点的当前污点，观察就绪状态。|k get node "$node" -o jsonpath='{.spec.taints}{"\n"}'⏎k get pod allowed -o jsonpath='{.spec.tolerations}{"\n"}'⏎k get pods -o wide|容忍仍写在 Pod 上，即使对应污点已经删除也可以继续运行。还可能看到系统默认的不可达和未就绪容忍。
+?容忍 reserved=lab:NoSchedule 能自动处理 reserved=lab:NoExecute 吗？|指定 effect 为 NoSchedule 的容忍不匹配 NoExecute。按实际需要定义规则。
+?为什么不能用直接写 nodeName 来检验调度器是否会拒绝？|手工指定 nodeName 绕开通常的调度筛选，测试结果无法代表 NoSchedule 是否生效。
+@14
+一个模型第一次加载要 90 秒。进程在第 2 秒就能启动，权重却还没准备好。如果此时开始接收请求，用户可能得到错误。如果一失败就重启，模型可能永远加载不完。今天把启动、接流量和进程恢复分成三个不同判断。
+容器启动 → startup 成功后放行其余探针 → readiness 控制就绪状态 → liveness 持续检测进程是否需要重启
+三条探针分别在问什么？|startup 问能否结束启动阶段，设置它后其余两条等待它成功。readiness 问此刻是否应接收正常业务流量，失败后进程仍可以继续工作和恢复。liveness 问是否需要结束并重新启动容器。若把外部数据库短暂断线当成进程死亡，可能在所有副本上制造重启风暴。
+怎样估算探针的时间预算？|每 5 秒探一次，允许连续失败 24 次，名义启动预算大约 120 秒。不要把这个乘法当作精确秒表，实际还受首次延迟、超时和调度影响。HTTP 探针一般把 200 到 399 当成成功，访问不存在的路径会得到 404。端口要写进程监听端口，不能照搬外部入口端口。
+为什么一个错误路径能卡住发版？|改探针是在改模板，Deployment 会建立新组。默认两副本的滚动预算通常不允许损失旧的可用副本，新 Pod 虽然 Running，但 readiness 一直失败。旧实例此时还可能支撑客户端请求，所以单看一次网页成功无法证明新版本已生效。
+版本      HTTP 探针        Pod READY    RESTARTS;初始      / → 200          1/1          0;错误更新  /absent → 404    0/1          0;回滚      / → 200          1/1          0
+httpGet.path|检查路径|应提供轻量且能反映目标状态的响应。
+periodSeconds|执行间隔|过于频繁会增加开销。
+failureThreshold|连续失败阈值|影响从异常到采取行动的时间。
+conditions.ready|端点就绪条件|有地址也可能暂时不接收常规流量。
+:1|先创建稳定入口|让 portal 拥有两个副本。Service 会根据标签持续寻找后端。|deployment.apps/portal created⏎service/portal exposed|若 selector 为空或端口不符，先恢复正确入口。
+:3|配置一条成功的就绪探针|策略合并按容器名 nginx 定位。path 取根目录，端口 80。等正确版本稳定后再注入故障。|deployment "portal" successfully rolled out|别在初始发布还没就绪时打第二个补丁，避免回滚找不到正确基线。
+:5|只把路径换成不存在的地址|JSON Patch 的 /0 表示第一个容器。故意等待 20 秒超时，比较新旧两组。|新 Pod 0/1 Running；旧 Pod 1/1 Running|用 k describe pods 验证 HTTP 404。如果是镜像错误，则此次没有测到 readiness。
+:7|观察端点条件|看地址与 conditions.ready 的对应关系。新后端可能存在但为 false。|ready: false 与 ready: true 可能同时存在|控制器异步更新，结合 Pod IP，避免读错端点。
+:8|回滚到上一个已验证的模板|观察可用数恢复后，核实生效路径又是根目录。|deployment.apps/portal rolled back⏎deployment "portal" successfully rolled out|若回到了不含探针的版本，检查 rollout history 后指定正确 revision。
++让同一个 Pod 在不重启的情况下恢复就绪|单独启动一个 BusyBox，用文件存在作为就绪条件。先看文件缺失时的状态，再在容器中建立标记。|k run flag --image=busybox:1.36 --overrides='{"spec":{"containers":[{"name":"flag","image":"busybox:1.36","command":["sleep","3600"],"readinessProbe":{"exec":{"command":["test","-f","/tmp/ok"]},"periodSeconds":2}}]}}'⏎k wait --for=jsonpath='{.status.phase}'=Running pod/flag --timeout=120s⏎k get pod flag⏎k exec flag -- touch /tmp/ok⏎k wait --for=condition=Ready pod/flag --timeout=45s⏎k get pod flag|从 0/1 变为 1/1，容器重启次数不必增加。探针变化可以独立于进程生命周期。
+?能用依赖数据库的接口作为存活检查吗？|先想失败时重启本进程能否修好数据库。通常应分开进程存活与对外服务能力，避免放大外部故障。
+?一个新副本没有通过 readiness，为什么 Service 仍然能成功？|旧版本可能仍有就绪后端。查看模板版本、就绪地址和 rollout 状态三者，不能仅依赖一次响应。
+@15
+前两周一个 kind 命令就能启动集群。今天我们把它替你完成的准备工作一项项拆开。假设拿到两台刚装好 Ubuntu 的空机器，网络、内核和容器运行时分别需要具备哪些条件？如果在安装 kubelet 后看到它循环重启，现在就该重装系统吗？
+两台独立虚拟机 → 核对节点身份和互通 → 加载网络模块 → 配置容器运行时 → 安装同版本工具 → 等待 kubeadm 写入配置
+先把两台机器区分开|在常用虚拟化工具中新建两台 Ubuntu Server 24.04 虚拟机，共用一个可互访且可出网的虚拟网络。可以用带 DHCP 保留地址的共享 NAT 网络，不能只给两个彼此隔离的单机 NAT。安装时分别填写 cka-cp 和 cka-w1，不要复制相同的机器标识。两台都执行 hostname、ip -br a 与 ip route。记下私网 IPv4 地址，分别向对方测试连通性，拍一份干净快照。
+为什么要提前规划三段地址？|节点地址用于主机之间通信，Pod 地址分给工作负载，Service 地址表示服务入口。例如节点放在 172.28.50.0/24，Pod 使用 192.168.0.0/16，Service 使用 10.96.0.0/12。先对照实际路由再用，包含 VPN 和宿主机网段。若节点恰好在 192.168.1.0/24，它已经落进示例 Pod 网段，应先改虚拟网络或连同网络插件一起调整规划。
+为什么装了运行时还没法跑 Pod？|systemd 管理本机服务，containerd 创建容器，kubelet 把 Pod 任务交给它，kubeadm 生成节点配置。先装好后两者不代表谁已经给 kubelet 分配了任务。cgroup 决定如何分层管理进程资源；使用 systemd 的系统通常让运行时和 kubelet 使用同一种驱动。本实验显式启用转发并按常规关闭 swap，避免引入额外变量。重启后要再确认 swap 状态。
+cka-cp  2 vCPU / 4 GiB   控制面与本地 etcd;cka-w1  2 vCPU / 3 GiB   普通应用;两机    各 25 GiB 磁盘    能互访、能解析仓库域名
+kubeadm|初始化和维护|不是日常容器运行时。
+kubelet|节点常驻进程|配置在 init 或 join 后才完整。
+kubectl|API 客户端|安装成功并不提供集群凭据。
+crictl|本地 CRI 客户端|可在 API 不可用时检查运行时。
+:1|两台虚拟机各自核实身份|核实主机名、私网地址、swap 与快照。不要把后续系统命令复制到宿主机。|cka-cp 或 cka-w1⏎私网网卡 UP|身份重复或网段重叠时在此停止。用 hostnamectl 和虚拟机网络设置纠正。
+:4|两机准备内核网络|swapoff 只改变当前启动。两个模块分别支持叠加文件系统和桥接网络过滤。sysctl 文件使转发配置可重载。|net.ipv4.ip_forward = 1⏎net.bridge.bridge-nf-call-iptables = 1|内存不足时先关掉非必要实验服务。缺少内核模块时确认使用的是虚拟机而非普通容器。
+:10|两机安装与配置运行时|只在无旧运行时配置的新机器执行。安装后先查 containerd --version，按本课 1.x 配置核对 SystemdCgroup，不能用生成文件覆盖已有服务。|systemctl is-active containerd 返回 active|若安装得到不同主版本，按官方运行时指南对照插件段与 cgroup 参数。检查配置中 CRI 没有被禁用。
+:15|两机添加按次版本划分的软件源|签名密钥只供这个软件源使用。先读版本列表，找齐本周起点和终点。|kubeadm  1.37.4-1.1⏎kubeadm  1.37.3-1.1|找不到两版就先改计划，不能一台安装旧版、另一台直接装最新版。
+:20|两机锁定版本并检查 CRI|检查 kubeadm version、kubelet --version 和运行时响应。此时没有网络插件，NetworkReady 为 false 可能符合预期。|RuntimeReady 为 true；kubelet 可能等待配置|若连接运行时 socket 失败，先检查 containerd 服务和 CRI 插件，暂不执行 init。
++开机后还保留了哪些设置？|两台虚拟机分别做只读审核，比较内核与软件包的状态。|hostname⏎ip route⏎swapon --show⏎sysctl net.ipv4.ip_forward⏎sudo grep SystemdCgroup /etc/containerd/config.toml⏎sudo systemctl is-active containerd⏎apt-mark showhold⏎kubelet --version|正常是 swap 无条目，转发为 1，驱动为 true，三件工具被 hold。若重启后 swap 恢复，重新检查实验机的持久配置。
+?能 ping 通对端就能证明 bootstrap 会成功吗？|不能。ICMP 可达不代表控制面 TCP 6443、节点通信、镜像下载、证书与时间配置都正常。
+?下一步应在哪台机器执行 init？|只在计划中的第一台控制节点 cka-cp。若两台都独立 init，就会得到两个不同集群。
+@16
+上一次看到静态清单时，集群已经运行。今天反过来问，API Server 还不存在时，谁把它拉起来？为什么生成了管理员配置，也能成功 get nodes，节点却显示 NotReady？理解引导顺序是今后恢复控制面的基础。
+kubeadm 预检 → 生成证书和配置 → 写静态 Pod 清单 → kubelet 启动 etcd 与 API → 安装网络插件 → 节点就绪
+init 结束后哪个程序还在工作？|kubeadm 是执行引导的工具。它准备 PKI、组件使用的 kubeconfig、kubelet 配置和静态清单。kubelet 持续监控清单目录，containerd 实际启动容器。即使发起 init 的终端关闭，节点服务仍然运行。如果引导卡住，查 systemctl 和本机容器往往比反复执行 init 更有效。
+admin.conf 为什么能让 kubectl 突然工作？|命令行工具需要 API 地址、信任的 CA 和调用身份。admin.conf 把这些信息关联起来。复制到专用管理账号的默认位置后，再由当前用户发起 API 请求。如果环境变量 KUBECONFIG 还指向 kind，复制正确文件也可能查错集群。先核对当前上下文与服务器，绝不在公开笔记中粘贴管理凭据。
+为什么要在初始化时就决定 Pod 网段？|控制面与 CNI 需要对 Pod 地址规划有一致认识。静态控制面组件通常使用主机网络，所以即使普通 Pod 网络还没准备好，API 也可以先响应。网络插件运行后要观察每台机器上的代理状态。只有一个带控制面污点的节点时，还要区分调度问题和网络问题。
+预检通过 → /etc/kubernetes/pki/;静态清单 → /etc/kubernetes/manifests/;节点配置 → /var/lib/kubelet/config.yaml;管理身份 → /etc/kubernetes/admin.conf
+--kubernetes-version|明确控制面目标|与本周准备版本配套。
+--pod-network-cidr|Pod 地址池|必须与节点、Service 和现有路由区分。
+admin.conf|管理员身份|权限限制在当前管理用户。
+NetworkPluginNotReady|节点网络还未准备好|检查 Calico 状态和 CNI 配置落盘。
+:1|cka-cp 先验证镜像下载|检查控制节点主机名、私网网卡和系统时间。预拉取有助于把仓库故障与启动故障分开。|Pulled … kube-apiserver …|镜像拉不下来时先解决网络、DNS 或代理，不要调大 init 超时掩盖问题。
+:2|cka-cp 初始化一次|执行前确认是未初始化机器。保留最后的成功提示，join 命令含敏感参数，无需发到聊天或存入仓库。|Your Kubernetes control-plane has initialized successfully!|如果 preflight 报端口占用或已有清单，先查是否重复运行，不要直接 reset。
+:3|cka-cp 设置本地管理客户端|只在新虚拟机专用账号操作，确认没有已有 kubeconfig。复制权限设为 600，核对节点名与四份清单。|cka-cp  NotReady 或 Ready⏎etcd.yaml  kube-apiserver.yaml …|出现 localhost:8080 或权限错误，检查配置文件路径、所有者与环境变量。
+:7|cka-cp 检查网络插件清单|less 中用斜杠搜索 CALICO_IPV4POOL_CIDR 和 image。按 q 返回，确认来源与地址规划后再执行。|可看到 calico-node 和网络配置资源|若内容是错误页、下载不完整或网段不符，不要 apply。
+:9|cka-cp 安装插件并等待|等待 Calico 组件完成初始化，再看节点 Ready 条件。|node/cka-cp condition met|超时先读 kubectl describe node cka-cp 的 Conditions 与 calico-node 日志。
++能否只用只读命令把引导过程还原出来？|分别从节点、运行时和 API 三个角度验证同一个控制面。|sudo systemctl is-active kubelet⏎sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock ps --name kube-apiserver⏎kubectl get --raw='/readyz?verbose'⏎kubectl -n kube-system get pods -o wide|三者分别说明节点代理活着、容器在运行、API 通过就绪检查。三种信号各有边界。
+?为什么安装 CNI 后第一分钟仍可能 NotReady？|插件镜像正在拉取、初始化容器还没落盘网络配置，或者节点状态尚未刷新。查具体事件和条件。
+?准备多控制面时还缺少什么规划？|预先设计稳定的 controlPlaneEndpoint、负载均衡、证书名称及仲裁布局。单机 init 的实验不能直接代表多控制面部署。
+@17
+现在有一台可以响应 kubectl 的控制节点和一台安装好了 kubelet 的空机器。你知道控制节点地址，是否直接把管理员配置复制给工作节点就可以了？这样会给每个节点过多权限。今天看一次受控的入群过程。
+工作节点联系 API 地址 → 校验发现信息与 CA → 使用短期引导身份提交申请 → 获取节点身份 → 报告状态并接收 Pod
+把 join 命令拆成三个问题|第一个参数给出连接哪个地址，通常是控制节点私网地址的 6443 端口。token 是临时引导凭据，CA 公钥哈希帮助确认联系的是真正的集群。三者各自解决不同问题。地址抄错会出现连接问题，哈希不匹配要先确认目标，令牌过期应在可信控制面重新生成。
+什么时候可以说节点已经加入？|发现成功后 kubelet 通过证书引导得到自己的身份。控制面能看到节点对象，说明注册向前走了一步；之后还要等网络代理就绪、节点健康状态更新。普通节点在 ROLES 列显示 <none> 并不代表它不能承载业务，角色列来自特定标签。
+怎样证明工作节点真的可以运行任务？|控制面通常带 NoSchedule 污点，所以新建的普通 Pod 应倾向于唯一可用的工作节点。查看 NODE、Pod IP、Ready 能验证调度、容器和网络准备。若要验证跨节点通信，还需要在另一个节点布置合法的测试端点，不能从一个成功 Pod 直接推断。
+cka-cp  生成短期邀请 → cka-w1 运行 join;cka-w1  申请节点身份 → cka-cp 观察注册;cka-cp  创建测试应用 → cka-w1 运行并汇报
+endpoint|联系哪里|确认不是只在控制机本地可达的回环地址。
+bootstrap token|临时凭据|到期后重新生成，不能在公开记录中保存。
+CA 公钥哈希|确认信任根|与令牌和 API 地址独立核对。
+Ready|当前节点健康条件|配合实际任务与网络测试验收。
+:1|只在 cka-cp 生成加入命令|打开两个窗口，分别标明主机名。第一个窗口产生的完整命令仅在你自己的两台虚拟机之间使用。|kubeadm join 私网地址:6443 --token … --discovery-token-ca-cert-hash sha256:…|若没有可达地址先检查控制面公布的 IP，切勿输出真实 token 给第三方。
+:3|切到 cka-w1 执行实际加入|先手工执行上一段输出的 sudo kubeadm join 完整命令，成功后再看下面的日志。日志命令本身不会加入集群。|This node has joined the cluster|超时时检查连通性和时钟；校验失败对照集群 CA，不能跳过校验。
+:5|回 cka-cp 核实节点注册|若 wait 立即报 NotFound，先轮询 kubectl get nodes，确认实际主机名。|cka-cp  Ready⏎cka-w1  Ready|若节点已经出现但不就绪，检查新节点的网络插件和运行时。
+:8|从控制机提交全新工作负载|观察 NODE 列，保留新节点 IP 和 Pod IP 的对应关系。|web  1/1  Running  …  cka-w1|若调度到控制机，核实该集群是否移除了默认污点，不能据此证明工作机可用。
+:12|清理这次测试|确认 join-test 下只有这次创建的 web，保留工作节点。|namespace "join-test" deleted|出现其他业务对象时跳过删除，重新确认上下文。
++引导令牌过期，工作节点靠什么继续工作？|在控制面只读查看签名请求历史、节点租约和条件。不要为实验手工撤销工作证书。|kubectl get csr⏎kubectl -n kube-node-lease get lease cka-w1 -o yaml⏎kubectl get node cka-w1 -o wide|旧 CSR 可能已经清理。租约续期和 Ready 条件体现当前状态，不能用历史记录缺失推断注册失败。
+?在 cka-w1 运行 kubectl 提示找不到配置，能据此判断 join 失败吗？|不能。节点身份与人使用的管理配置分开，在 cka-cp 通过管理员客户端验证。
+?为什么从旧快照克隆第二个工作节点可能冲突？|主机名、MAC、产品 UUID 或已生成的节点身份可能重复。应从未加入集群的干净模板准备独立机器。
+@18
+今天的目标很小，只把两台机器从一个补丁版本升级到下一个补丁版本。难点是升级期间谁还能接受管理请求，工作负载有没有地方去，以及何时应该停下来。先给两台机器做一致的快照，再模拟一次允许短暂停机的维护。
+记录版本与预算 → 更新首台 kubeadm → plan 与 apply → 控制节点 kubelet → 排空工作节点 → upgrade node → 恢复调度并验收
+为什么升级三个工具还不算完成？|kubectl 是客户端，更新它不会改变服务器。kubeadm 的二进制升级后，还要用 upgrade apply 管理首个控制面组件的升级。kubelet 是每台节点的服务，需要更新软件包并重启。工作节点使用 upgrade node 更新本地配置，无需再次初始化控制面。
+drain 到底做了哪些事？|它先让节点不再接收普通新调度，然后尝试按规则驱逐 Pod。DaemonSet 通常需要显式忽略，静态 Pod 的镜像对象不会像普通 Deployment 副本一样迁出。独立 Pod、emptyDir 和 PDB 都可能要求你停下处理。本周只有一个普通工作节点，排空它时某些服务可能暂时不可用。
+什么时候必须暂停？|先在当前节点检查控制面、系统 Pod、版本和就绪条件。未恢复前不要动下一台。如果预算拒绝驱逐，查当前健康数、所需健康数与可用容量；如果控制面更新失败，保留日志和现有快照。回退涉及存储和组件状态的一致性，不能只降级一个二进制文件。
+阶段                服务器      cka-cp     cka-w1;开始               1.37.3     1.37.3     1.37.3;控制面完成          1.37.4     1.37.4     1.37.3;逐节点完成          1.37.4     1.37.4     1.37.4
+upgrade plan|可升级到哪里|核对版本、组件状态与提示。
+cordon / drain|停止接单与迁移|仅 cordon 不会迁走已有 Pod。
+PDB|允许多少自愿中断|不能保证节点意外掉电时可用。
+uncordon|恢复接受调度|不会主动把原 Pod 全部搬回来。
+:1|cka-cp 审核前提|确认两机快照可恢复，确认两个节点 Ready，核对业务、PDB 和当前软件包版本。|PDB 若为空显示 No resources found|任何关键应用无迁移位置而不能接受中断时，停止维护。
+:3|cka-cp 先读升级计划|更新首台 kubeadm 之后，确认 plan 列出的目标包含 1.37.4。|可用目标 v1.37.4|版本不符或健康检查失败先解决原因，不强行跳过。
+:6|cka-cp 升级控制面|只在第一台控制节点执行 apply。按交互提示确认目标。完成后检查 kubectl get --raw=/readyz。|SUCCESS，控制面已更新|失败停止，不要继续 drain 或触碰 cka-w1。
+:7|cka-cp 先排空再更新节点服务|逐行操作。排空成功后才升级 kubelet、kubectl 并重启服务。等待 kubectl get node cka-cp 显示 Ready 后再恢复调度。|cka-cp 已解除 SchedulingDisabled|若排空被 PDB 或本地数据阻挡，保留现场判断是否能安全处理。
+:12|仍在 cka-cp 排空工作机|这是控制机窗口的最后一条迁移动作。确认已知单工作机可能短时中断。|node/cka-w1 drained|未出现成功结果就不要切到工作机执行升级。
+:13|切到 cka-w1 更新本地组件|更新 kubeadm 后执行 upgrade node，再更新 kubelet 和客户端。每条成功才继续下一条。|节点配置更新成功；kubelet 恢复 active|查看 sudo journalctl -u kubelet -n 50，查明服务异常再恢复调度。
+:20|回到 cka-cp 恢复并验收|先等工作机 Ready，再解除禁止调度。VERSION 看 kubelet，kubectl version 同时检查 API。|两节点 Ready，服务器与 kubelet 均为 v1.37.4|若有系统 Pod 等待，检查节点可调度状态、污点和镜像拉取。
++只停止调度会把正在工作的进程赶走吗？|在没有其他人提交任务的实验控制机上，先列出工作机已有对象，短暂 cordon 之后对比，立即恢复。|kubectl get pods -A --field-selector spec.nodeName=cka-w1⏎kubectl cordon cka-w1⏎kubectl get node cka-w1⏎kubectl get pods -A --field-selector spec.nodeName=cka-w1⏎kubectl uncordon cka-w1|节点显示 SchedulingDisabled，已有 Pod 不会仅因 cordon 被驱逐。即便中途打断也要恢复自己施加的限制。
+?为什么本次没有改软件源？|两端都在 v1.37 同一个 minor。跨次版本要按官方顺序检查源、版本偏差及弃用项。
+?升级成功后有些系统应用仍在别的机器，意味着失败吗？|不一定，恢复调度不触发主动再均衡。检查健康、可用数和业务请求，而非要求与升级前位置完全一致。
+@19
+值班同事要查看应用状态和日志。你能把自己的 admin.conf 发给他吗？那样一来，他不仅能查日志，还能删除整个命名空间。我们要把需求拆成可验证的授权规则，再证明一件同样重要的事，他不应该做的操作确实会被拒绝。
+请求进入 API Server → 认证得到主体 → 拆分动词与资源 → 找到适用绑定和规则 → 允许或拒绝 → 适用的写入再做准入
+先把一句中文需求翻译成请求|“看 Pod”可能是列出所有 Pod、读取一个 Pod 或持续观察变化，分别对应 list、get、watch。“看日志”通常是 get pods/log。Pod 虽然属于 v1，RBAC 里的核心 API 组写成空字符串。Deployment 属于 apps 组。写错组名时，规则对象可以存在，却匹配不到你实际的请求。
+Role 与 RoleBinding 怎样配合？|Role 只写允许做的事，没有直接指定使用者。RoleBinding 在一个名字空间内把角色关联给 User、Group 或 ServiceAccount。ClusterRole 可以描述可复用规则，同样能用局部 RoleBinding 授权；若用 ClusterRoleBinding 则可能扩大到集群范围。角色绑定的 roleRef 不可随意原地替换。
+为什么必须测一次拒绝？|授权往往由多个来源共同决定。一个只读角色无法抵消另一个绑定已经给出的删除权限。以管理员自己的身份 get 成功也不能说明被测账号有权限。用 --as 模拟准确的主体，分别测允许的动作、危险的动作和另一个命名空间，再对照预期。
+主体 system:serviceaccount:d19:reader;请求                         预期;list pods / d19              yes;get pods/log / d19           yes;delete pods / d19            no;list pods / default          no
+subjects|把权限交给谁|ServiceAccount 的名字空间是身份的一部分。
+roleRef|引用哪份规则|先核对 kind，再核对 name。
+resources|API 对象和子资源|pods 不自动包含 pods/log。
+verbs|允许的操作|避免用通配符代替实际需要的动作。
+:1|创建独立身份|reader 是本次的被测主体。后续命令仍由课程管理员提交。|serviceaccount/reader created|同名账号已存在时先排查历史绑定，避免测试被其他权限污染。
+:2|定义权限再建立关联|先用 k get role read-pods -o yaml 对照 verbs 与 resources。确认 RoleBinding 指向 d19 的 reader。|role.rbac.authorization.k8s.io/read-pods created⏎rolebinding…/allow-read created|若提示禁止提升权限，确认自己在专用 kind 集群及拥有相应授权。
+:4|验证两条应该允许的请求|who 是模拟身份字符串，不是访问凭据。检查 list 和 get 的子资源路径。|yes⏎yes|can-i 提示不能 impersonate 时说明测试者没有模拟资格，不能直接判定 reader 的权限。
+:7|验证两条应该被拒绝的请求|预期拒绝时命令退出码可能非零，逐行运行。这里只做授权查询，不实际删除。|no⏎no|若出现 yes，列出其他绑定以及所属组，查是否还有更宽泛的权限。
++角色还在，拿掉绑定会怎样？|只移除 d19 本课刚创建的 allow-read，测试一次，再恢复原绑定。|k delete rolebinding allow-read⏎k auth can-i list pods --as=system:serviceaccount:d19:reader⏎k get role read-pods⏎k create rolebinding allow-read --role=read-pods --serviceaccount=d19:reader⏎k auth can-i list pods --as=system:serviceaccount:d19:reader|没有其他授权时结果从 no 回到 yes，说明角色规则需要通过绑定对主体生效。
+?想允许读 Deployment，apiGroups 和 resources 分别怎么写？|apps 和 deployments。还要明确是 get、list 还是 watch，以及应该在哪个空间绑定。
+?查看 Pod 日志和进入 Pod 执行命令等价吗？|不等价。执行命令涉及 pods/exec 子资源，在常见调用方式中需要 create 权限，不能随手授给只读账号。
+@20
+平台团队想把同一个组件装到三个环境，默认配置一样，命名空间与资源预算不同。安装后还希望提交一份“给这个域名签发证书”的申请，系统自己完成创建与续期。生成清单、安装一组资源和持续处理业务请求分别由谁负责？
+Kustomize 叠加清单 或 Helm 渲染 Chart → API 接收资源 → CRD 注册新类型 → 自定义控制器观察对象 → 生成目标 Secret
+Kustomize 改了哪个文件？|一份基础 Deployment 可以被多个目录引用。每个目录写 kustomization.yaml 表达增加前缀、替换镜像或补丁。kubectl kustomize 先在本地渲染，apply -k 才把结果发到 API。基础文件保留 api，生成结果叫 lab-api。要核实最终值，请对照渲染结果，不能只看原文件。
+Chart、values 和 release 是同一样东西吗？|Chart 是带模板与默认值的软件包。values 是本次选择的参数。release 是某个名字空间内这次安装的记录。upgrade --install 兼顾首次和之后升级，--version 固定 Chart 版本，--wait 等待其支持的就绪条件。安装一个控制器就绪，不代表它后面处理的所有自定义对象都已成功。
+以 cert-manager 为例理解 Operator|CRD 让 API 知道 Issuer 和 Certificate 的结构与访问路径。提交一个 Certificate 相当于声明“希望这个域名有一份证书”。控制器根据 issuerRef 找到签发者，再把结果写到 secretName 指定的 Secret。Webhook 还可能在请求保存前做校验。实验使用自签发，证明控制循环能工作，不等同于浏览器信任。
+Issuer/demo  ← issuerRef ── Certificate/site;                                 ↓ 由控制器处理;                           Secret/site-tls;                                 ↓;                           应用按需挂载
+resources|Kustomize 输入|检查相对路径与输出对象名。
+--kube-context|Helm 明确目标|Helm 不会自动使用 k 函数的参数。
+crds.enabled|Chart 安装选项|此键属于本课所选 Chart，其他组件可能不同。
+status.conditions|业务资源进度|核对 Ready 以及原因和事件。
+:1|先做一次本地叠加|只在今天的空目录写文件。创建前也可以执行 k kustomize . 对照前缀。|deployment.apps/lab-api created|若读不到清单，检查工作目录、文件名和 resources 的相对路径。
+:4|安装控制器组件|需要本机 Helm、网络和专用集群管理权限。避免已有同名组件的共享环境。|STATUS: deployed|失败时用 helm status cm --kube-context kind-cka-lab -n cert-manager 与该空间 Pod 事件定位。
+:5|先确认 API 类型出现|查看 CRD 是否已注册，此时尚未申请业务证书。|issuers.cert-manager.io|若找不到类型，先查 CRD 及 Helm 参数，不能仅靠重提 Certificate 修复。
+:6|声明谁来签发和签什么|Issuer 与 Certificate 位于 d20，后者引用前者。两个对象由三个短横线分隔。|issuer.cert-manager.io/demo created⏎certificate.cert-manager.io/site created|若 webhook 暂未就绪，查其 Service 和端点，等准备完成再提交。
+:20|核实控制循环走到终点|只查看 Secret 名称和类型，避免导出私钥。|site   True   site-tls⏎site-tls   kubernetes.io/tls|Ready=False 时 k describe certificate site 并检查 issuer 的状态与请求事件。
++谁会发现另一个签发者根本不存在？|额外提交一个引用不存在签发者的 Certificate。观察 API 接受对象后业务为何未完成。|k apply -f - <<'YAML'⏎apiVersion: cert-manager.io/v1⏎kind: Certificate⏎metadata: {name: pending}⏎spec:⏎  secretName: pending-tls⏎  dnsNames: [test.d20.svc]⏎  issuerRef: {name: absent}⏎YAML⏎k get certificates⏎k describe certificate pending⏎k get certificaterequests⏎k delete certificate pending|等待控制器观察后检查请求事件，通常可见找不到 Issuer。已有 site 仍然有效。实验只删除临时申请。
+?Helm 显示 deployed 是否足以证明域名受到可信证书保护？|不足。还要验签发条件、证书链、域名、有效期与入口实际提供的证书，本课自签证书只用于实验。
+?要看自定义资源有哪些字段，应先找什么？|先 kubectl api-resources 确认类型，再用 explain 和 CRD 的 schema 查字段。安装控制器之前和之后分开观察。
+@21
+你已经有一台控制节点和一台工作节点。现在有人问，这是不是一个双机高可用集群？让我们假设 cka-cp 突然不可访问。工作机上 nginx 也许仍在运行，但谁能接受新的声明？如果误删一个名字空间，增加机器数量能找回昨天的数据吗？
+管理客户端 → 稳定且冗余的入口 → 健康 API Server → etcd 多数派提交；独立备份 → 完整性检查 → 隔离恢复演练
+先算清楚多数派|有 N 个投票成员，提交一项写入通常至少需要向下取整 N/2 再加 1 票。3 个成员失去 1 个还剩 2 票；4 个成员失去 2 个只剩 2 票，达不到 3 票。增加一台普通 worker 不会改变成员数。把所有虚拟机放在同一台物理机还共享同一个故障点。
+怎样画出真正冗余的控制面？|堆叠布局让每个控制节点也承载一个 etcd 成员，节点失效时同时少两类组件。外置布局把 etcd 独立部署，减少关联失效，但多了一套机器、网络与证书维护。客户端也要使用稳定的 controlPlaneEndpoint，经健康检查选择可达的 API 后端。管理员配置若仍指向某台固定机器，其他副本很难帮到这个客户端。
+为什么备份也要演练恢复？|误删除是合法写入时，副本会把删除结果同步给其他成员。备份要从过去时刻找回数据。etcdctl 负责在线取快照，etcdutl 可以离线检查和还原数据目录。恢复出的文件不等于已经切换业务。真实 Kubernetes 恢复还涉及成员身份、证书、端点、修订号回退与缓存失效，不能把练习目录直接覆盖到运行目录。
+入口 VIP / DNS → API-1   API-2   API-3;堆叠成员          E1      E2      E3;失去一台          剩余两票，可继续提交;失去两台          剩余一票，不能形成多数派
+endpoint status|连接到的成员与修订|先确认是本周唯一实验成员。
+snapshot save|读取一致快照|文件含敏感对象，严格限制访问。
+snapshot status|查看摘要与修订号|能读快照仍需做实际恢复检查。
+--data-dir|离线恢复输出|必须是未使用的新目录。
+:1|cka-cp 核对成员|在实验控制机确认 etcd-cka-cp 存在，使用节点内已有的健康检查客户端身份读取状态。|ENDPOINT  ID  VERSION  DB SIZE  IS LEADER …|找不到容器内工具时改用节点上匹配版本的 etcdctl 和同一套本地证书路径，禁止关闭鉴权。
+:5|从运行中的成员生成快照|确认 /var/lib/etcd 是本机同路径挂载且此前没有 cka21.db。快照完成后才进入下一步。|Snapshot saved at /var/lib/etcd/cka21.db|空间不足或 TLS 错误先停，不能将半成品当备份。
+:6|收紧快照权限|将本课生成的文件安装到 root 私有目录，确认 sudo test -s /root/cka21.db 成功后才清理临时副本。|目标文件模式 600，正常命令可能没有输出|若复制失败保留原件，绝对不要删除任何 member 目录。
+:8|检查离线工具与快照|确认 etcdutl version 与上文成员主次版本一致；缺少时按官方发布页下载相应平台二进制并校验。|HASH  REVISION  TOTAL KEYS  TOTAL SIZE|若读不到快照或校验失败，重新取一份，不跳过完整性检查。
+:10|仅恢复到新目录|不要启动第二个 etcd，也不要修改 manifests。检查生成的数据结构，记录结束时间。|restored snapshot … /root/cka21-offline|目录存在就停止并改用新目录，不要为了重试清空旧目录。
++看到恢复目录就能宣布灾难演练完成吗？|只读检查文件权限与离线目录，查看本次真实集群依旧指向哪个路径。|sudo stat -c '%a %s %n' /root/cka21.db⏎sudo ls /root/cka21-offline/member⏎sudo grep -- --data-dir /etc/kubernetes/manifests/etcd.yaml⏎kubectl get --raw=/readyz|离线目录有 member 子结构，运行中的 etcd 仍使用原路径。验证的是可读取和可还原，未验证业务接管。实验后按快照保护要求封存或销毁虚拟机。
+?想丢掉最近最多 15 分钟的数据，每天只备份一次够吗？|不够。恢复点目标决定备份与复制安排，还要计算备份失败、传输和校验延迟。
+?etcd 快照可以恢复挂载卷里的训练权重吗？|它记录 PV、PVC 等资源元数据，权重需要存储后端另行备份，并核对两类数据的时间一致性。
+@22
+还记得第一天访问 nginx 用的 127.0.0.1:18080 吗？当时 kubectl 在本机建立了转发。现在去掉这条隧道，让集群里的另一个应用直接访问 nginx。你认为在客户端里访问 127.0.0.1 会找到哪一个进程？
+客户端进程 → 客户端网络命名空间 → Pod 网卡与节点网络 → 目标 PodIP:80 → nginx → 原路响应
+先找清楚你站在哪台机器上|在宿主机输入 curl、在 kind 节点执行命令和在业务 Pod 里运行 wget，经过的网络环境不同。普通 Pod 有自己的回环接口。两个容器若在同一个 Pod 内，可以通过 localhost 互访；两个独立 Pod 通常要用对方的地址。hostNetwork 等特殊情况不在今天的默认条件里。
+没有 Service，IP 是谁分配的？|kubelet 让运行时准备 Pod 沙箱，运行时通过 CNI 插件为 Pod 配置接口、地址和路由。常见 Linux 实现可以使用成对的虚拟网卡连接 Pod 与节点。去另一台节点时还需要各节点知道对方 Pod 网段如何到达，可能使用路由或封装。配置文件叫什么和报文经过哪张网卡取决于具体插件。
+为什么一次直连能排除很多问题？|请求用的是数字 IP 和真实应用端口，绕开了服务名解析、虚拟 IP 和入口规则。如果同一来源直连也失败，就先确认应用监听的地址、端口和允许的网络路径。连接被拒绝、超时与 HTTP 404 是不同信号，最后一种说明某个 HTTP 服务已经回答了请求。
+宿主机 localhost     → 宿主机进程;client 内 localhost → client 内的进程;client → web 的 IP  → web:80;web 内 localhost    → nginx:80
+Pod IP|数据面目的地址|可能随 Pod 替换而变化。
+Node IP|承载机器的地址|与该机器上容器获得的地址区分。
+127.0.0.1|当前网络空间的回环地址|不能用作另一个独立 Pod 的地址。
+ip route|从当前环境看下一跳|客户端路由正常不保证回程也正常。
+:1|建立两个独立的网络环境|nginx 默认监听 80，BusyBox 只运行 sleep，留出交互时间。|web 与 client 都 Ready|客户端已退出时检查 3600 秒是否已过去，确认没有选错实例。
+:4|把目的地址取到当前终端|使用 JSONPath 将 web 的地址存在 ip 变量中，对照 wide 输出，检查两个对象是不是同一节点。|web  10.244.0.7⏎client  10.244.0.8|变量为空说明地址未分配或当前 Shell 丢了变量，先不要请求。
+:6|在发起方检查路由|命令在 client 内执行，查看默认路由和本地接口。|default via … dev eth0|接口名和网关由实现决定，不能硬抄示例 IP。
+:7|先直连目标再换回环|第一条向目标发送 GET，第二条访问客户端自身。观察真正的错误信息，echo 只表示前一命令失败。|Welcome to nginx!⏎wget: … Connection refused|若第一条也失败，在 web 内先访问回环，再检查 IP、监听和策略。
++换来源，保留相同的地址字符串|分别在两个 Pod 内访问 localhost。再把客户端目的地址显式换成服务端的 IP。|k exec web -- wget -qO- http://127.0.0.1/⏎k exec client -- wget -T 3 -qO- http://127.0.0.1/⏎k exec client -- wget -T 3 -qO- "http://$ip:80/"⏎k logs web --tail=5|第一和第三条应到达 nginx，中间一条通常失败。日志里可能看到不同来源地址。单节点无法证明跨节点路由。
+?容器只绑定 127.0.0.1:80，为什么本地请求成功而同伴失败？|它没有在 Pod IP 对应接口监听。先检查绑定地址，确认业务允许后再调整监听范围。
+?两个实例同节点就一定能通过 localhost 互访吗？|同节点只代表宿主机器相同。普通独立 Pod 使用各自网络空间，即使同机也不能把回环当彼此地址。
+@23
+你的调用方只接受一个不变的地址。新旧版本交替时 Pod IP 却在变化，你不希望每次发布都让对方改配置。现在要求集群内部用 web:8080 调用，nginx 保持默认监听 80，以后还想从集群外访问。怎样在不改容器的情况下完成三种暴露方式？
+客户端请求服务端口 → 数据面选择就绪端点 → 映射到目标端口 → 进程处理；NodePort 额外在节点提供入口
+把三个端口放在同一次请求里|假设自动分配的 nodePort 是 31080。集群内客户使用 web:8080；能访问节点网络的外部客户可以尝试节点地址加 31080；被选中的 nginx 真正接收的是 80。数字相同只是常见巧合。若后端声明了命名端口，也可以让 targetPort 引用名字，让不同版本的端口映射更灵活。
+Service 怎样知道发往哪里？|Service 的选择器在同一名字空间找匹配的实例，EndpointSlice 记录地址、端口和就绪信息，节点的数据面根据这些变化更新规则。普通 ClusterIP 是稳定的虚拟入口。连续请求可能复用同一连接，看到同一个后端多次响应不能直接断定负载均衡坏了。
+为什么 LoadBalancer 一直 pending？|API 接受声明和外部地址实际分配是两件事。云平台或兼容控制器需要创建外部资源，再写回状态。默认 kind 通常没有提供者。NodePort 所说的节点 IP 在这里又属于容器网络，宿主机并不会因此自动监听 31080。先核对当前网络层，不要随意开放宿主机端口。
+集群内 web:8080             → PodIP:80;节点网 NodeIP:31080         → PodIP:80;外部地址 ExternalIP:8080    → 后端路径由实现决定
+ClusterIP|集群内部稳定入口|先从同空间客户端调用。
+NodePort|节点地址上的服务端口|默认分配范围通常为 30000–32767，可重配。
+LoadBalancer|请求外部负载均衡|查看 status 和控制器事件。
+targetPort|真实后端接收端口|默认省略时常取 port 的值。
+:1|创建两个后端和一个 8080 入口|只启动一个 Service，之后原地修改类型，便于控制其他变量。|service/web exposed⏎deployment "web" successfully rolled out|若 endpoints 为空，先核对标签与 Pod 的就绪条件。
+:4|用集群内客户取首页|wget 的目的端口应写 8080。记录访问结果和当前 ClusterIP。|Welcome to nginx!|若返回连接错误，比较 k get svc web -o yaml 与实际应用监听。
+:7|观察节点入口|变更后 PORT(S) 一列通常有冒号，左侧是服务端口，右侧是新分配的节点端口。|web  NodePort  …  8080:31xxx/TCP|无需照搬示例 31080，读取实际值，还要确认调用方能访问节点地址。
+:9|观察对外地址分配|仅在专用 kind 中执行。切换后重新检查内部请求与 EXTERNAL-IP。|web  LoadBalancer  …  <pending>|若已出现地址，先核实安装了哪种实现。不要在计费云环境随意创建。
++从客户端验证端口选择|取到 Service 的真实分配值后，把类型切回 ClusterIP，分别访问 8080 和 80。|k get svc web -o jsonpath='{.spec.ports}{"\n"}'⏎k patch svc web -p '{"spec":{"type":"ClusterIP"}}'⏎k exec client -- wget -T 3 -qO- http://web:8080⏎k exec client -- wget -T 3 -qO- http://web:80|8080 成功，访问 Service 的 80 通常失败。后端监听 80 不会让 Service 也对外提供这个端口。
+?两个不同 Service 能否都用 port 80？|可以，虚拟地址可不同。共享节点上的同一协议与 NodePort 则需要满足端口分配约束。
+?删除后端 Pod 重新生成，Service 也需要重新创建吗？|不必。只要选择器仍匹配且新端点就绪，控制器会更新名单。
+@24
+同事贴了一张 nslookup 的截图，里面清清楚楚有 web 的地址。他认为网络已经没问题。你打开 Service 却发现一个后端都没有。既然 DNS 能给出 IP，为什么网页还会超时？让我们故意创造这个看似矛盾的现场。
+应用输入短名 → resolver 按搜索域补全 → CoreDNS 返回虚拟地址 → 转发规则查询端点 → 后端处理
+短名称是怎样补全的？|在 d24 的普通 Pod 中，查看 /etc/resolv.conf 会找到 nameserver、search 和 options。输入 web 时，解析器通常尝试当前名字空间的服务域。web.team-b 指向另一个空间。绝对域名末尾的点表示已经完整，能避免继续拼接搜索域。实际查询顺序还取决于解析器和 ndots。
+为什么地址存在却没有人接单？|普通 ClusterIP Service 的 DNS 记录和 Service 对象有关。即使它的 selector 匹配到零个后端，虚拟 IP 依然可以存在。EndpointSlice 是根据选择结果维护的另一份资源。与之对照，无头服务通常让查询者直接得到成员地址，空后端时表现可能不同。
+从哪一层开始修复？|先记录名字解析结果。若解析失败，确认名字空间、DNS 服务器和出站路径；若解析成功，看 EndpointSlice 的端口、addresses 与 conditions；如果这些都合理，用同一个客户端直接访问后端。控制变量的关键是每次少经过一个环节，同时保持客户端、请求路径和协议一致。
+错误选择器 app=other → DNS 返回 ClusterIP → 没有匹配端点;修正选择器 app=web   → 同一个 ClusterIP   → PodIP:80 → HTTP 200
+search|短名补全规则|从当前客户端看，不照搬宿主机配置。
+nameserver|本机查询目的地|可能是节点本地 DNS 缓存。
+kubernetes.io/service-name|筛选 EndpointSlice|一个服务可以有多个切片。
+conditions.ready|是否准备接收流量|注意 publishNotReadyAddresses 等特殊配置。
+:1|搭建可控的调用环境|部署 web 后创建 probe，所有网络检查都从同一个客户端执行。|两个应用均 Ready|客户未运行时先看 Pod 事件，避免把 exec 失败当成 DNS 失败。
+:6|只改变选择条件|写入 app=other。这个变更不修改 Deployment、容器监听和 Service 地址。|service/web patched|先确认没有其他 Pod 恰好使用 app=other。
+:7|读搜索域并做一次显式查询|本实验假设默认 cluster.local，实际不同应替换后缀。记录返回的 Service 地址。|Name: web.d24.svc.cluster.local⏎Address: 10.96.…|若名字解析失败，先查 k get svc web 和 probe 的 resolv.conf。
+:9|检查是否真有后端|按照关联标签查全部切片。重点看 ENDPOINTS，不能仅根据资源存在就算通过。|ENDPOINTS  <none> 或没有就绪地址|如果仍有旧地址，等待同步，核对实际 Pod 标签。
+:10|恢复选择器并访问|等切片出现正确地址，再执行最后一条。如果同步稍慢，重复只读请求即可。|PORTS 80，ENDPOINTS 10.244.…⏎Welcome to nginx!|有端点却不通，查 conditions、目标端口和策略。
++使用三种地址，分别经过哪几层？|选择器修复后，分别从客户请求完整名称、虚拟 IP 和 Pod IP。|vip=$(k get svc web -o jsonpath='{.spec.clusterIP}')⏎pip=$(k get pod -l app=web -o jsonpath='{.items[0].status.podIP}')⏎k exec probe -- wget -T 4 -qO- http://web.d24.svc.cluster.local⏎k exec probe -- wget -T 4 -qO- "http://$vip"⏎k exec probe -- wget -T 4 -qO- "http://$pip"|完整名称依赖 DNS 与服务转发。直接请求虚拟 IP 跳过名字解析，直连 Pod IP 再跳过服务转发。最后两条需要实际 IP 和 80 端口。
+?把客户端移到 d23，再输入 web，一定是今天这个服务吗？|不会保证。它先按自己的命名空间解析，应写 web.d24 或完整域名。
+?为什么直接编辑由 Service 控制器管理的 EndpointSlice 很快又变回原样？|控制器会按源对象继续协调。修复声明、标签或就绪条件才持久。
+@25
+假设你正在把 old.test 从 Ingress 迁移到 Gateway API。业务要求两条域名在过渡期都能访问同一个 nginx，不想重复部署后端。新路由和旧入口的资源都能 get 到，浏览器为什么还可能收到 404？今天沿着一次 HTTP Host 匹配走完整条链路。
+客户请求携带 Host → Traefik 的 web 监听器 → 匹配 Ingress 或 HTTPRoute → 找到业务 Service 及其端点 → 后端 nginx
+为什么一个 Ingress 对象自己接不了流量？|Ingress 声明主机、路径和后端。IngressClass 指向控制器实现，真正接收和处理流量的是它配置的数据面。没有控制器时 YAML 依然可以保存。在本课中由同一套 Traefik 同时处理两种 API，避免引入两个不同代理导致的额外变量。
+把 Gateway API 的角色分给三个人|平台管理员先提供 GatewayClass，controllerName 标识哪种实现来管理它。网络管理员创建 Gateway，确定监听协议、端口和允许绑定的路由。应用团队在 HTTPRoute 中用 parentRefs 选择入口，hostnames 限定域名，backendRefs 指向服务。资源在不同名字空间时还要分清“允许这张路由挂上来”和“允许引用另一个空间的服务”两种授权。
+为什么同一条请求会出现四个端口？|本地 curl 访问 18080，kubectl 把它转给入口 Service 的 80，实际 Traefik 的 web 监听端口是 8000。代理读到 new.test 后选择业务 web 服务的 80，最终到达应用进程。两处 80 属于不同的 Service。验证时保留相同的本地地址，只改变 Host 头，不需要先修改系统 hosts 文件。
+127.0.0.1:18080 → edge-traefik:80 → web 入口 :8000;  Host: old.test → Ingress/old  ─┐;  Host: new.test → HTTPRoute/site ┴→ Service/web:80
+Accepted|控制器或父对象是否接受|查看 conditions 所在对象和具体 reason。
+ResolvedRefs|引用能否解析|看 Service 名、端口和跨空间许可。
+Programmed|配置是否下发|结合对应实现和监听器状态判断。
+Host|实际 HTTP 路由条件|URL 中的 IP 与请求主机头不是一回事。
+:1|安装标准资源类型|只在专用 kind 执行。先检查 k get gatewayclass 和 k get ingressclass，若已在用同名资源应停止。未安装 CRD 时前者可能无法识别。|gatewayclasses、gateways、httproutes 等 CRD 创建|出现拥有者冲突时不要强制夺取，在新实验集群重做。
+:2|安装同时认识两种入口的控制器|Helm 绑定到 kind-cka-lab，固定 Chart 版本。关闭自动创建 Gateway 和 GatewayClass，手工声明关联。此时尚未创建自己的 GatewayClass。|STATUS: deployed⏎IngressClass traefik|若报 additional properties，核对 Chart 的 service.spec.type。k get svc 应找到 edge-traefik。
+:6|先验证旧入口的依赖|准备 nginx 和固定后端 Service。Ingress 规则中的通配路径匹配根路径，显式指定刚才的入口类。|deployment "web" successfully rolled out⏎ingress.networking.k8s.io/old created|若入口类名不符，先查 k get ingressclass 和控制器参数。
+:10|提交三个新对象|第一份是集群级 GatewayClass，另两份属于 d25。顺着 gatewayClassName、parentRefs、backendRefs 逐个比对名字。|gatewayclass…/traefik created⏎gateway…/front created⏎httproute…/site created|提示 no matches for kind 时确认 CRD Established 以及 apiVersion。
+:32|从后端引用往上读状态|在 Route 的 parents 下查看 Accepted 和 ResolvedRefs，再看 Gateway 的监听器和已附着路由数。|Accepted=True，ResolvedRefs=True|若 conditions 为空，查控制器日志、类名和 provider 开关。无外部地址时单独核实实际端口转发。
+:34|建立一个本机测试入口|保持这个终端开启。第二个窗口执行加练里的三次 curl。结束后在当前窗口按 Ctrl+C。|Forwarding from 127.0.0.1:18080|端口占用时结束自己先前的转发或调整本地端口，不要改 Gateway 监听端口。
++只换 Host，可以证明路由真的按域名匹配吗？|保持转发，另开普通终端。第三次故意使用没有路由的域名，作为阴性对照。|curl -i -H 'Host: old.test' http://127.0.0.1:18080/⏎curl -i -H 'Host: new.test' http://127.0.0.1:18080/⏎curl -i -H 'Host: absent.test' http://127.0.0.1:18080/|前两条都应获得 nginx 页面。没有其他兜底路由时，第三条通常由代理返回 404。三次都成功要查是否存在匹配所有 Host 的规则。
+?旧入口正常，新入口只有 404，优先排哪里？|同一入口进程和业务后端已经有一条成功路径。先查新路由 Host、父引用、监听器允许的路由和状态条件。
+?允许跨空间绑定 Gateway 就等于能任意引用外部 Service 吗？|不能。监听器 allowedRoutes 决定路由附着范围，目标空间的 ReferenceGrant 决定跨空间后端引用。
+@26
+同一套推理接口允许线上客户端访问，不想让随便启动的调试 Pod 连进来。你写了一个 NetworkPolicy，kubectl 也返回 created。现在有权限的客户端仍然成功，这能证明策略生效吗？什么都没限制时它也会成功，所以还需要一个应该失败的对照。
+确认策略实现 → 两个客户都能访问 → 只隔离服务端入站 → 带指定标签的客户端通过 → 其他客户端新连接被阻止
+先分清策略选中谁和放行谁|最外层 podSelector 选的是被管理的目标 Pod。ingress 里的 from 列出允许的访问来源。把两个选择器写反，可能把客户隔离了，真正要保护的服务却不受影响。只有 from 中使用的 podSelector 时，来源范围是本策略所在的名字空间。
+为什么又加了一条拒绝策略，访问仍然成功？|原生 NetworkPolicy 的允许范围可以相加。若一个目标已被另一条入站规则允许所有来源，再添加较窄规则并不会撤销旧授权。同样，访问还要满足来源 Pod 的出站策略，某一端允许并不能替另一端开门。不要把规则理解成防火墙按第一条命中就停止。
+为什么必须换到 Calico 实验机？|API Server 接受并存储策略，实际过滤依赖网络实现。默认 kind 环境能创建对象并不证明它实施隔离。我们选择本周已安装 Calico 的集群，在一个新命名空间内只隔离入站。若还要限制出站，注意 DNS 的 UDP 和 TCP 53 以及实际 DNS 目标。
+             策略前     策略后;friend → web   通过       通过;other  → web   通过       拒绝;变化条件只有目标的入站策略
+spec.podSelector|隔离目标|本课 app=web。
+ingress.from|允许来源|本课 access=yes，YAML 值用字符串。
+ports.port|被保护的目标端口|本课是后端 TCP 80。
+policyTypes|隔离方向|本课仅处理 Ingress。
+:1|在 cka-cp 建立独立现场|先核对主机和上下文，本课必须指向第 17 天的虚拟机。若 d26 已存在，先查已有策略再决定是否继续。|当前上下文指向实验 kubeadm 集群|若显示 kind-cka-lab，停止并切回虚拟机控制端。
+:4|准备一个目标和两个客户|两个 BusyBox 使用同样镜像、同一空间，只有标签不同。目标是 web，不要把两个客户端也选进 Service。|三个 Pod condition met|先用 k get pods --show-labels 验证 yes 和 no 的字符串。
+:9|先证明双方都能到达|逐个发起新请求。只要有一个基线失败，就先排网络，不能进入策略判断。|两次 Welcome to nginx!|核实 Calico、CoreDNS 和 web 的就绪端点。
+:10|执行最小范围的入站策略|from 中只允许 access=yes 的同空间 Pod。创建后留出规则下发时间。|networkpolicy.networking.k8s.io/only-friend created|若报标签类型不符，检查 yes 是否被 YAML 解释成布尔值。
+:23|同时验证允许和拒绝|第二个命令预期失败。完成下方变式后再清理命名空间。|friend 返回网页；other 超时或连接失败|若两者都能访问，查其他允许策略、目标标签和执行插件。若两者都失败，先重查服务自身。
++拒绝究竟跟随名字还是跟随标签？|在 cka-cp 同一终端将 other 标签改成允许值，重试后再恢复。不要更改策略。|k label pod other access=yes --overwrite⏎sleep 4⏎k exec other -- wget -T 3 -qO- http://web⏎k label pod other access=no --overwrite⏎sleep 4⏎k exec other -- wget -T 3 -qO- http://web|客户名称没有改变，结果随标签改变。最后一次预期失败。先保留这些对象供下一组实验使用。
+?允许某个命名空间的特定客户端，两个条件怎么写？|在同一 from 列表项内同时写 namespaceSelector 与 podSelector。两个列表项会扩大为或关系。
+?把整个空间的出站都隔离以后，为什么数字 IP 可用、域名失效？|业务端口可能允许了，而 DNS 请求未被放行。从实际客户端读取 resolv.conf 检查 DNS 目标及协议。
+@27
+训练任务第八个小时被替换。代码容器重新启动很快，但之前的检查点还在吗？你看到“挂载了目录”这句话，还不能回答。要先知道文件写进了容器可写层、emptyDir，还是通过 PVC 接到了独立存储。
+应用写入容器内路径 → volumeMount 找到卷名 → volumes 指向 PVC → PVC 绑定 PV → 后端保存数据
+为什么同一个路径可能指向两块不同存储？|容器镜像提供初始文件系统，挂载会在指定路径呈现另一个文件系统的内容。volumeMounts 决定某个容器在哪里看见卷，volumes 负责说明卷从哪里来。同一卷在两个容器里可以挂到不同路径。只看容器内目录名不能推断能否跨 Pod 保留。
+把三个生命周期分开|容器重新创建时，可写层的修改通常不会跟随新容器；同一 Pod 的 emptyDir 仍可使用。整个 Pod 被替换时，原 emptyDir 生命周期也结束。PVC 如果仍在，新的 Pod 能引用同一份申请；至于更换节点能否挂上，还取决于存储拓扑、访问模式和驱动能力。kind 的本地卷不能模拟远程存储高可用。
+PVC 申请的到底是什么？|声明写希望得到的容量、StorageClass 和访问模式。PV 是集群级资源，描述一份可绑定的存储。PVC 是名字空间内的请求。ReadWriteOnce 以节点为单位，ReadOnlyMany 和 ReadWriteMany 还依赖后端支持。要严格单 Pod 使用，可以考虑支持 ReadWriteOncePod 的 CSI 实现。
+reader /tmpvol/a → tmp  → emptyDir → 随 Pod 删除;reader /data/a   → disk → PVC/disk → PV → 实际存储;替换后的 reader  → 同一个 PVC/disk → 读到原文件
+claimName|本空间的 PVC 名|与 volumeMount 的名字作用不同。
+mountPath|容器里的位置|挂载可能遮住镜像原有文件。
+accessModes|挂载能力需求|不能替代应用文件锁与权限。
+storageClassName|申请哪类存储|本课依赖 kind 默认 standard。
+:1|核对存储类|先确认有 standard 及对应 provisioner，观察绑定模式。|standard … WaitForFirstConsumer|若无此类，请先核对创建的是否为标准 kind 集群。
+:2|单独提交申请|先创建 PVC，再执行 k get pvc。没有 Pod 时暂时 Pending 可能符合预期。|persistentvolumeclaim/disk created|看事件是否在等待使用者，不能立即判断容量不足。
+:8|准备同时挂两种卷的清单|先在 d27 的本地工作目录生成 reader.yaml。检查两个挂载的 name 能逐一对应到 volumes，再提交。|pod/reader created⏎pod/reader condition met|若 FailedMount，先查 k describe pvc disk、k describe pod reader。
+:28|在旧实例写入不同标记|两个文件同名但目录不同。删除之前可以 k exec reader -- cat /tmpvol/a /data/a 确认都写入。|写入成功时通常没有标准输出|若权限被拒绝，先查看容器内 id 和两个目录权限。
+:29|替换使用者，不删除声明|只删除 reader，再按同一文件创建。检查 d27 下的 disk 仍存在。|pod/reader deleted⏎pod/reader condition met|挂载延迟时查看卷事件，避免重建 PVC 引入额外变量。
+:32|对照保留与丢失|cat 应输出持久标记，test 断言新临时目录没有旧文件。对照 PVC 与 PV 的名字。|saved⏎disk  Bound  pvc-…|若测试退出码非零，分别 ls 两个目录，核对实际挂载。
++同一个 PVC 能否被同节点第二个 Pod 看见？|仅在当前 kind、RWO、单节点实验中，让第二个只读应用引用 disk。不要让两个进程同时修改同一文件。|k run inspector --image=busybox:1.36 --restart=Never --overrides='{"spec":{"volumes":[{"name":"v","persistentVolumeClaim":{"claimName":"disk","readOnly":true}}],"containers":[{"name":"read","image":"busybox:1.36","command":["cat","/mnt/a"],"volumeMounts":[{"name":"v","mountPath":"/mnt","readOnly":true}]}]}}'⏎k logs -f inspector --pod-running-timeout=120s⏎k get pods -o wide|第二个 Pod 在同一节点读取 saved，说明 RWO 与单个 Pod 独占不同。后端不同要重新核实能力。
+?为什么没有在 Pod 里直接引用某个 PV 的名称？|Pod 引用同空间的 PVC，绑定关系再指向 PV。这让应用和存储实现分离。
+?在 kind 里成功重建后能推断删除整个集群也能恢复吗？|不能。默认本地存储可能就在节点容器里。集群销毁前必须把重要数据备份到独立位置。
+@28
+昨天你证明了换掉一个 Pod 后数据可以留下。今天把问题推进一步，负责训练的同事删除了 PVC，存储管理员还能从哪里找回文件？如果这块卷在另一个团队手里重新出现，旧数据会不会一起暴露？回收策略决定了谁该接手后续工作。
+PVC 提出需求 → StorageClass 找供给器 → 首个消费者提供拓扑线索 → 创建并绑定 PV → 删除使用者及声明 → 根据实际 PV 策略回收
+静态供给与动态供给|静态方式下管理员先准备一份真实存储和 PV，声明来找匹配项。动态方式下用户先提出需求，供给器根据存储类创建存储和 PV。StorageClass 名字存在只说明能查到配置，真正处理它的 provisioner 也要运行。CSI 是容器编排系统与存储实现之间的标准接口，某些本地供给器采用其他实现。
+为什么不早点分配磁盘？|想象节点 A 和 B 的本地磁盘互不相通。若刚收到请求就固定在 A，使用者因为亲和性只能去 B，挂载就无法完成。WaitForFirstConsumer 让卷选择结合调度条件。若手写 nodeName 绕过调度器，绑定可能一直等不到正常信号。
+删除 PVC 后谁负责清理？|Delete 通常由供给器负责清理对应存储；Retain 会保留后端，标为 Released 的 PV 还带着旧申请记录，不能简单当作一块空盘交给其他人。先核实数据归属、备份和销毁要求，再由管理员处理。修改 StorageClass 不等于自动修改所有已经供给出的 PV。
+未创建使用者  PVC Pending     PV 尚未供给;应用已运行    PVC Bound       PV Bound;删应用        PVC Bound       数据仍在;删申请        PVC 不存在      PV Released（Retain）
+provisioner|谁响应请求|实验使用 rancher.io/local-path。
+volumeBindingMode|何时确定存储|WaitForFirstConsumer 需要有消费者。
+reclaimPolicy|声明删除之后怎么做|看已创建 PV 的实际字段。
+claimRef|旧绑定的身份记录|同名新 PVC 的 UID 不同。
+:1|确认本机供给方式|只在专用 kind 操作。先看 standard 的 provisioner，再确认没有同名 cka-retain 类。|provisioner: rancher.io/local-path|若实现不同，不要照抄本地类。先确认支持动态供给。
+:2|创建一份保留型存储类|StorageClass 是集群资源，PVC 在 d28。第一次 get pvc 后应观察绑定模式与事件。|evidence  Pending 或正在等待首个使用者|若绑定到旧卷，先查 claimRef 与来源，不得随意删除其他数据。
+:16|启动写入者并确认文件|等 writer Ready，读回 proof。启动时写入和读取之间存在极短时间差，必要时再次读取。|proof|未绑定时查看 k describe pvc evidence 和调度事件。
+:19|把真正的 PV 名保留下来|变量来自 spec.volumeName。删除声明后无法再通过同一 PVC 取值，先 echo "$pv" 确认非空。|本步为变量赋值，终端通常无输出|若变量为空，回到绑定检查，先不要删资源。
+:20|按顺序释放使用者和声明|只对这次创建的 writer 和 evidence 执行。确认无其他使用者，再删除申请并观察 PV。|pvc-…  Retain  Released|短时仍是 Bound 则等待同步。若看不到 PV，核查变量、回收策略与实际上下文。
++再申请同名 PVC 就能拿回旧数据吗？|不重复申请也不清空 claimRef。对保留 PV 做一次只读审计，查明它记得哪个旧对象。|k get pv "$pv" -o jsonpath='{.status.phase}{"\n"}{.spec.claimRef.namespace}{"/"}{.spec.claimRef.name}{"\n"}{.spec.claimRef.uid}{"\n"}{.spec.persistentVolumeReclaimPolicy}{"\n"}'⏎k get pvc|旧 claimRef 包含 UID。新申请即使同名也会有独立身份。保留卷直到销毁课程集群，仅存放虚构数据。
+?删掉 StorageClass 能否代替数据销毁？|不能。它主要影响之后的供给，已经创建的后端和 PV 需要单独核实与处理。
+?恢复能力要怎样证明？|在隔离位置恢复一份副本，核对内容、时间点、权限与应用读写，再记录用时。仅看到 Released 只能证明回收状态。
+@29
+两个新任务都没有开始工作。第一个请求了几千核 CPU，第二个镜像标签多打了一个字符。面板都只显示“不可用”。如果你只有一分钟，怎样用一次查询决定接下来应该查资源还是查仓库？
+待处理 Pod → 判断是否已经绑定 → 无节点先查调度事件 → 有节点查容器 Waiting 原因 → 修模板 → 观察新副本
+为什么 Pending 不等于“调度器坏了”？|Pod 的 phase 是对生命周期的粗略归纳。API 已接受但容器尚未全部启动时，等待选节点和等待镜像都可能属于 Pending。kubectl 的 STATUS 一列还会综合容器状态显示更具体的原因。先读 NODE 或 spec.nodeName，再核对 PodScheduled 条件。两类信号要一起看。
+有机器空闲，为什么请求仍然放不下？|把 requests 想成事先订下的座位。现有业务没在用 CPU，不代表已经承诺出去的预算可重新分配。实验用不可能满足的请求制造筛选失败，这个请求在调度前不会真的消耗几千核。若命名空间有配额，创建也可能提前在准入环节被拒绝，届时查 ReplicaSet 事件更有效。
+镜像下载失败能从哪里分出原因？|manifest unknown 倾向于引用不存在；unauthorized 需要检查镜像仓库和同空间凭据引用；域名解析或超时要查节点到仓库的网络路径。kubelet 会退避后重试，所以后来看到的 BackOff 常常没有第一条 Failed 消息有用。不要通过反复删 Pod 丢掉原始证据。
+queue 新副本  NODE=<none>  FailedScheduling  Insufficient cpu;pull 新副本   NODE=节点名   Failed            镜像拉取错误;两者都可能处于 Pending，处理人和修复位置不同
+spec.nodeName|绑定结果|先确认目标副本，旧组可能仍在运行。
+PodScheduled|调度条件|False 时阅读 reason 和 message。
+containerStatuses|容器所处阶段|waiting.reason 往往比 phase 具体。
+Events|失败的信息源|优先保留第一条可解释的错误文本。
+:1|故障准备，先不要修复|queue 先创建后更改模板，可能同时存在一份旧副本。pull 从一开始就引用错误标签。|两个 Deployment 创建，queue 更新资源|若被配额拒绝，记录控制器事件而非强行扩大配额。
+:4|给每个新副本定位最后成功阶段|在 wide 输出圈出节点名、Pod 名和状态。必要时用 k get rs 核实旧组与新组。|queue 新 Pod 没有节点；pull 通常有节点|若 pull 也没节点，先检查本集群是否仍有未清理的污点。
+:6|找出两条互相独立的证据|tail 可能只显示部分对象，必要时 k describe pod 加完整名字。读 FailedScheduling 与 Failed 的详细消息。|Insufficient cpu⏎Failed to pull image …|若仓库整体不可达，错误标签就不是唯一合理解释。先检查正常镜像的拉取。
+:8|修复两份资源声明|对 queue 只调请求，对 pull 只改标签。操作目标是管理它们的 Deployment。|resource requirements updated⏎image updated|若找不到容器名，先读取模板容器列表，Deployment 名与容器名不要求相同。
+:11|分别验收两个版本|两个 rollout 都必须通过，再核对目标请求和镜像值。|deployment "queue" successfully rolled out⏎deployment "pull" successfully rolled out|旧 Pod Ready 不足以证明替代版本完成，检查 UP-TO-DATE。
++为什么修好了还能看到 Failed 事件？|把当前快照与历史事件并排看，比较出错对象姓名和当前在运行的姓名。|k get pods -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName,PHASE:.status.phase⏎k get events --field-selector type=Warning --sort-by=.metadata.creationTimestamp⏎k get deploy -o custom-columns=NAME:.metadata.name,UPDATED:.status.updatedReplicas,AVAILABLE:.status.availableReplicas|事件保留一段时间，修复后仍可能看见旧名字。用对象 UID 和错误时间判断是否仍在发生，不能把历史预警直接当成现状。
+?为什么不能只把 queue 的 CPU limit 调高？|本例失败的是调度请求无法满足。资源请求不随你增大 limit 而减少，应该调整真实需求或提供足够容量。
+?如果 Deployment 被创建，但 ReplicaSet 提示 exceeded quota，为什么连 Pod 都找不到？|准入在保存 Pod 之前拒绝了请求，应该查看创建者事件和 ResourceQuota，容器日志此时不会存在。
+@30
+一个训练进程每次启动都打印一行错误，几秒后就消失了。当你终于打开终端，状态只剩 CrashLoopBackOff。直接看当前日志可能什么也没有。我们要找的是上一次容器临终前留下的记录，再确认它和现在的 Pod 是同一个对象。
+容器启动 → 进程带退出码结束 → kubelet 按策略重启 → 反复失败触发退避 → 查上次终止状态与 previous 日志
+区分现在、上一次和整个 Pod|state 说明当前在等、在跑还是已结束，lastState 记录上一实例的状态，restartCount 反映同一 Pod 中该容器的重启次数。Pod 级别 Running 也可能伴随某个容器不断重启。多个容器时要用名字核对，避免把边车的健康状态当成主进程。
+为什么退出 0 也会循环？|对 Job，一次性脚本成功结束可能正符合期望。Deployment 管理常驻应用，主进程如果只打印一行数字后就退出，即使 exit 0，也可能按 Always 策略被重复启动。排查时要先确认负载的任务性质，再决定改退出码、入口命令还是换控制器。
+把 137 与内存不足分开理解|Shell 常用 128 加信号编号表示被信号终止，137 对应 SIGKILL 的常见表示。它也可能来自人为终止或超时后的强制停止。要结合 reason=OOMKilled、资源限制、同时间的节点事件和内存曲线。一次事后的 top 很低，不能排除进程在上次退出前有短峰值。
+第一次    stdout/stderr: missing-config   exit=42;第二次    同一 Pod UID                     RESTARTS 增加;等待期    state.waiting.reason=CrashLoopBackOff;修复后    新模板产生新 Pod，重新验收
+--previous|前一个容器实例|务必在替换 Pod 之前读取。
+lastState.terminated|上次退出详情|关注 exitCode、reason、finishedAt。
+command|入口程序|覆盖镜像默认入口，检查数组与引号。
+restartCount|当前对象上的重启证据|跨 UID 对比时不能直接相减。
+:1|故意让程序退出|入口命令把 missing-config 写到标准错误并返回 42。这只是受控的配置故障模型。|deployment.apps/crash created|镜像尚未下载时先排查 ImagePullBackOff，不能算作程序已经退出。
+:2|观察到第一次重启|看到 RESTARTS 至少为 1，按 Ctrl+C 退出 watch 后再做下一步。|Error 或 CrashLoopBackOff，重启次数增加|进程很短，第一次可能只看到 Error，继续观察并查 Events。
+:3|保存上一实例的证据|记录名字、日志、退出码和终止时间。先不要删除 Pod。|missing-config⏎exitCode: 42，reason: Error|previous 不存在时确认已重启、容器名正确且没有重新创建。
+:7|修复演示用入口命令|将必定失败的测试命令换为输出 ready 并持续运行。真实故障要修缺失配置，不能靠 sleep 冒充业务恢复。|deployment.apps/crash patched|如果 JSON Pointer 不存在，先读取原对象的 command，不要把 args 与 command 混淆。
+:9|用新 Pod 验证|等待新模板部署后查看日志，再观察至少超过原先失败周期。|deployment "crash" successfully rolled out⏎ready|若读取到多个 Pod 的旧日志，按当前 Pod 名明确选择。
++如何确认这次已经跨越了 Pod 边界？|用故障时保存的 p 与新身份对比，观察新旧 ReplicaSet 数量。|echo "$p"⏎k get rs,pods -l app=crash⏎k get pods -l app=crash -o custom-columns=NAME:.metadata.name,UID:.metadata.uid,RESTARTS:.status.containerStatuses[0].restartCount|模板更新后通常出现新组和新对象。新的计数从自身开始，不能表示先前没有失败。
+?一个容器 FinishedAt 早于刚执行的请求，日志能直接解释这次失败吗？|先匹配时间、容器名、Pod UID 和请求路径，旧实例的错误不能直接证明新实例失败原因。
+?只看到 OOMKilled，要怎样分别验证预算不足和内存泄漏？|比较相同负载下用量曲线、峰值、持续增长与限制。调整单一变量后复测，不能只提高限制就宣布关闭问题。
+@31
+值班时集群突然显示工作节点 NotReady，训练同事却说本地还能看见进程。双方都有可能是对的。控制面能看到的是节点最近发来的消息，机器本地看到的则是实际进程。今天让两条观察线暂时分开，再把它们对齐。
+工作机 kubelet → 更新 Node 状态与 Lease → 控制器观察心跳 → 就绪条件变化 → 恢复上报 → 再次验证调度能力
+一次心跳包含什么信息？|节点状态包含 Ready、内存压力、磁盘压力等条件。Lease 是较轻量的续约记录，位于 kube-node-lease 中，通常以节点命名。两者更新节奏可以不同。查看 renewTime 是否继续前进比只看某个单独时间更有用，同时要注意两台机器的时钟是否一致。
+False 与 Unknown 分别表示什么？|Ready=False 通常表示收到明确的不健康报告，例如网络尚未准备完成。Unknown 更接近长时间没有收到可信状态。kubectl get nodes 可能都显示 NotReady。控制器可能添加 not-ready 或 unreachable 污点，具体工作负载是否被驱逐取决于容忍与时间。不要把一次状态翻转直接理解为所有容器已经被删除。
+怎样避免把练习变成长故障？|在没有其他任务的虚拟机上设置独立于当前命令行的 systemd 定时恢复。先确认主机名再停止工作节点的 kubelet，保持 containerd 继续运行。控制端观察到信号后立即恢复。即使定时任务生效，也要手工检查服务、租约和 Ready 三条证据。没有恢复途径时只做只读部分。
+控制端  Ready → 心跳缺失 → 可能 Unknown → 恢复 Ready;工作端  kubelet 运行 → 短暂停止 → 启动;运行时  containerd 保持 active，原有容器可能继续
+renewTime|最近续约时间|要比较两次读取。
+Ready.status|健康判断|区分 False 与 Unknown。
+NetworkUnavailable|网络条件|结合 CNI 与 kubelet 记录。
+spec.unschedulable|是否禁止普通调度|和节点健康是两条轴。
+:1|在 cka-cp 记录基线|两个终端分别运行 hostname，确认当前是控制端。只在两机均健康时做停止演示。|cka-w1 Ready；Lease 有 renewTime|基线就异常时先排障，不再注入额外故障。
+:4|在 cka-w1 先安排恢复|确认是空闲工作机，systemd-run 成功才允许后面的 stop 执行。记录自动恢复时刻。|Running timer as unit …⏎active（containerd）|若 timer 创建失败请停止实验；误停后立即 sudo systemctl start kubelet。
+:8|在 cka-cp 观察心跳中断|等待约一分钟，看到变化或接近恢复时间就按 Ctrl+C。不要一直等待一个固定的秒数。|Ready 可能变为 NotReady|若没有出现，核对 Lease 是否停过、定时恢复是否已生效，不必反复停机。
+:10|在控制端检查条件|查看 Ready 对应的 reason、message、心跳时间与污点，记录可证实的变化。|可能出现 NodeStatusUnknown|若已经恢复，查看节点事件，不能把预期输出当作本次实测。
+:11|恢复工作机上的 kubelet|回到 cka-w1 手工启动服务。即使定时任务已经启动过，再次 start 也不会主动重启正在工作的服务。|systemctl is-active kubelet 为 active|启动失败先查本地日志、磁盘和运行时，不触碰其他节点。
+:14|回 cka-cp 验收|等待 Ready 后隔十几秒再读一次 Lease，确保持续恢复。|node/cka-w1 condition met|状态恢复但不接任务时再看 SchedulingDisabled 与污点。
++如何区分昨天的 cordon 和今天的失联？|在控制机只读检查节点健康、禁止调度标记和租约时间。|kubectl get node cka-w1 -o jsonpath='{.spec.unschedulable}{"\n"}{range .status.conditions[*]}{.type}{"="}{.status}{"\n"}{end}'⏎kubectl -n kube-node-lease get lease cka-w1 -o jsonpath='{.spec.renewTime}{"\n"}'|Ready=True 与禁止调度可以同时存在。未设置的 unschedulable 可能输出空行。心跳不更新则查另一条链路。
+?能否看到一次 NotReady 就立刻在别处手工再拉一份有状态服务？|先确认旧实例是否仍在提供服务以及存储的单写约束。网络分区下可能造成双写，按故障隔离与恢复流程处理。
+?节点一直 Ready，某个容器却反复失败，首先看什么？|优先查具体容器的退出原因、日志与探针，节点健康并不表示每个应用都健康。
+@32
+如果 API Server 自己出故障，平时用的 kubectl logs 还能帮你看 API Server 日志吗？这和停电时只能用插电台灯找手电筒一样。今天先给客户端一个错误地址，再从节点本地证明真正的控制面依然健康。
+失败请求 → 核对 kubeconfig 内地址 → 检查主机监听 → 查 kubelet 与静态清单 → 通过 CRI 读本地进程 → 正常入口验证 readyz
+先分辨哪一层拒绝了你|connection refused 表示连接没有被正常接受；timeout 可能涉及路由、防火墙或服务无响应；x509 相关信息说明要检查证书、时钟和访问名称；Forbidden 意味着请求到达了执行授权的组件。错误文本提供查找顺序，不能只凭一句话认定机器已经死了。
+为什么不依赖 API 也能看见控制面？|kubeadm 把控制面组件写成静态 Pod 清单，节点 kubelet 从本地文件读入。systemctl、journalctl 与 crictl 分别观察服务、日志和运行时。crictl ps 只显示运行容器，-a 还会保留一部分已退出实例。找到最近失败的容器 ID 才能查到对应日志。不要把清单备份副本留在被监控目录中。
+健康检查通过就能宣布集群正常吗？|livez 强调服务存活，readyz 关注是否能接收请求以及相关依赖。即使 API 能响应，一个错误的调度器配置也会让新 Pod 没有节点，控制器异常则可能让 Deployment 没有派生资源。按最后一个出现的对象向下追踪，别先重启所有组件。
+客户端 A → 127.0.0.1:1    × 连接失败;本机 ss  → :6443           ✓ 套接字在监听;本机 CRI → kube-apiserver  ✓ 进程存在;客户端 B → 正常 API 地址   ✓ readyz
+--server|只覆盖本次请求|不会持久改写正常配置。
+ss -lntp|主机监听端口|有监听不等于 TLS 和存储正常。
+crictl ps -a|运行与退出实例|核对时间、ID 与组件名字。
+/readyz?verbose|查看分项就绪检查|真实故障需保留未通过的依赖名称。
+:1|在 cka-cp 只破坏一次客户端请求|确认本机没有需要使用的 1 端口服务。此条命令预期报错，不写入 kubeconfig。|connection refused 或无法建立连接|意外返回其他服务的响应时停止该模拟，改用明确未监听的本地端口。
+:2|比较正常配置和监听端口|打印配置中的 server 字段，避免导出整份凭据。再用 ss 查 API 服务的监听。|https://控制机地址:6443⏎LISTEN … :6443|地址不符时先确认上下文与配置来源，不急着修改服务器。
+:4|绕开 API 直接查现场|按清单、节点日志与容器三个角度检查。记录容器名、状态、启动时间与重启次数。|kube-apiserver … Running|若只有 Exited，执行 sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock logs 加对应 ID。
+:7|恢复正常请求并验证|不再附加错误地址。查询依赖检查与节点清单。|readyz check passed，两个节点可见|若常规请求失败，就超出了本次受控案例，保留真实报错与节点证据。
++哪个证据能反驳“API 组件崩溃了”？|比较健康接口和最近退出的实例，从多个层面说明结论。|kubectl get --raw=/livez⏎kubectl get --raw=/readyz⏎sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock ps -a --name kube-apiserver|同一时刻正常地址响应、API 容器持续运行，错误仅在覆盖地址后出现。先前某一时刻是否崩溃还需查历史。
+?某人能 get nodes，你收到 Forbidden，能否用重启 API 处理？|先确认两者身份、目标集群和权限。授权拒绝本身说明已有响应，不应盲目重启。
+?API Server 日志反复报 etcd 连接失败，先查什么？|在本机检查 etcd 容器与监听、证书时间和相关端点日志，确认依赖问题后再决定恢复步骤。
+@33
+上周人为写错了 Service 的标签，修起来很简单。今天客户说域名可以解析，运维也看到了后端地址，但浏览器还是打不开。这时如果再次去改 selector，就会破坏已经正确的部分。让我们用一条能绕开 Service 的路径做对照。
+同一 client → 查 web 的 DNS → 访问 Service:80 失败 → 检查切片端口 → 直连正确 PodIP:80 → 只修改一个端口 → 原路径复测
+目标地址正确为什么仍然失败？|一次 TCP 连接需要地址和端口。后端 IP 指向正确 Pod，却把流量送到没人监听的 8088，和拨到正确大楼的空分机类似。就绪只是应用声明或探针判断，不一定检查了这个错误的服务映射。EndpointSlice 里的端口可能正是错误配置的结果。
+一次只改变一个条件|若从宿主机浏览器换到容器内 wget，同时又修改了协议、路径和后端，那么成功后仍不知道哪一项导致差异。今天让同一个 BusyBox 发两次 HTTP GET，路径相同。第二次只替换目标为真实 Pod 地址与应用端口。必要时再访问 Pod 的 8088，验证端口假设。
+最小修复放在哪里？|若 Deployment 的标签和进程监听已经正确，修 Service 的 targetPort 即可。JSON Patch 按数组下标定位，使用前要确认第一个端口就是目标。不要为这类问题删除 Service，避免改变 ClusterIP、UID 和其他字段。修复后反向读取当前配置，并以原客户请求作为最终验收。
+故障路径 client → web:80 → EndpointSlice 8088 → 无人监听;对照路径 client ─────────────────→ PodIP:80 → HTTP 200;恢复路径 client → web:80 → EndpointSlice 80   → HTTP 200
+port|客户看到的服务端口|本次保持为 80。
+targetPort|转到后端哪里|故意写错为 8088。
+ports[].port|切片记录的后端端口|应与真实监听核对。
+spec.ports/0|补丁数组中第一项|多端口时先按名字确认下标。
+:1|创建故障现场|等服务端和客户端都能运行。先别修端口，写下你预计会通过的那一层。|web 和 client 都已就绪|若应用还没有 Ready，先把环境恢复到稳定状态。
+:5|把解析与请求分开|先查名字能否返回地址，再请求网页。第二条命令预期非零退出。|nslookup 可返回地址；wget 失败|若 nslookup 也失败，先回到第 24 天按名称和 DNS 链路排查。
+:7|对照切片和进程|找出地址与 ports 字段；取到相同 Pod 的 IP，直接请求 nginx 正常端口。|切片端口 8088；直连 80 得到 Welcome|若直接访问 80 仍失败，检查监听、策略和请求来源，不能把全部责任归给 Service。
+:10|修复第一项的转发端口|只修改 Service，等待几秒后用原域名复测。|service/web patched⏎Welcome to nginx!|首次请求仍失败时查看切片更新后再试，保存控制器收敛时间。
++关闭名字解析变量后能重复结果吗？|修复后对比 VIP 与域名访问，并再次打印服务与切片的端口。|k get svc web -o jsonpath='{.spec.ports}{"\n"}'⏎k get endpointslice -l kubernetes.io/service-name=web -o yaml⏎vip=$(k get svc web -o jsonpath='{.spec.clusterIP}')⏎k exec client -- wget -T 3 -qO- "http://$vip"⏎k exec client -- wget -T 3 -qO- http://web|两条都应返回页面。若只有数字地址成功，优先排 DNS；若都失败而 Pod 直连成功，再检查数据面。
+?修复后的网页成功了，为什么还要读回 Service？|确保修改的是正确名字空间和端口，且没有误删其他映射。一次请求不能覆盖所有配置。
+?客户端连 80 超时，但 Pod 内 localhost 成功，直接改 Service 是否合理？|证据仍不足。必须比较客户端直连 Pod IP 的结果，排除只监听回环地址与访问策略。
+@34
+kubelet 已经选到了节点，镜像也能下载。开发同事却说进程没有打印任何东西。换了日志参数仍为空。这次我们要把启动前的配置准备过程拆开，找到应用真正拿到第一条 CPU 指令之前的失败点。
+Pod 声明卷 → kubelet 查找同空间 ConfigMap → 准备投射文件 → 挂入容器 → 启动命令读取 mode → 标准输出
+从容器里的文件路径回溯到对象|应用要读 /cfg/mode。mountPath 是 /cfg，volumeMounts 中叫 cfg。沿这个名字找到 volumes 中 configMap.name=settings，再找 data 下的 mode。默认情况下每个键变成一个文件，值成为文件内容。只要其中一环拼错，最后表现就可能是“拿不到配置”。
+缺了对象和缺了键有何区别？|必需的整个 ConfigMap 不存在时卷准备可能失败，容器还未执行。整个对象存在但没有 mode，而你投射了全部键，卷仍可能正常建立，应用随后读取不存在的文件才报错。显式 items 指定必需键或环境变量引用时又可能更早失败。这个时序决定去看 Events 还是 logs。
+应用为什么 Ready 了还能配置错误？|示例命令使用分号把 cat 与 sleep 串起来，即使 cat 失败仍可能继续 sleep。没有有效业务探针时 Running 或 Ready 不保证配置被正确消费。要检查文件内容、实际日志和进程对错误的处理。更新投射卷后内容可能延迟变化，已读取一次的进程不一定重新加载。
+ConfigMap/settings.data.mode → volume cfg → mountPath /cfg → /cfg/mode;对象缺失   → 挂载前失败 → 应用可能无日志;文件缺失   → 进程读取失败 → 可能有应用日志
+configMap.name|同一命名空间的对象名|本次固定 settings。
+volumeMounts.name|Pod 内卷引用|须与 volumes.name 匹配。
+mountPath|容器里的目标目录|检查挂载是否遮挡镜像文件。
+optional|是否允许源缺失|不能为消除告警随意设成 true。
+:1|提交缺失依赖的 Pod|应用引用尚不存在的 settings。先画出 /cfg/mode 到配置对象的路径。|pod/consumer created|若容器立即成功，检查 d34 是否残留同名配置。
+:2|确认停在启动之前|等待事件出现，再看对象列表。必要时运行 k get events 找到首次挂载错误。|FailedMount … configmap "settings" not found|时间较短时事件可能还没出来，再等待一次。确认问题是配置卷而非 PVC。
+:5|修复缺失对象|在 d34 补齐 settings 以及正确键 mode，不更改 Pod 模板，等待 kubelet 再尝试。|configmap/settings created⏎pod/consumer condition met|长期失败时核实卷引用名字、当前空间、键名和挂载事件。
+:8|证明文件真的被读取|日志检查第一次读取的值，ls 确认目录里有 mode。|production⏎mode → ..data/mode（常见投射格式）|日志显示找不到文件时检查键、挂载路径和命令执行顺序。
++更新源配置，之前输出的日志会自己改吗？|把值改为 staging，过一段时间反复执行后两条读命令，不重建 Pod。|k patch cm settings --type merge -p '{"data":{"mode":"staging"}}'⏎k exec consumer -- cat /cfg/mode⏎k logs consumer|普通投射卷同步后文件应显示 staging。启动时只执行一次的 cat 留下旧日志 production。要让应用消费新值还要重新读取。
+?若使用 subPath 挂单个文件，为什么不能依赖刚才的更新现象？|ConfigMap 的 subPath 挂载不会接收这种自动更新，需要显式替换 Pod 或设计其他更新方式。
+?ConfigMap 和 PVC 都可能报 FailedMount，如何决定查哪个？|先看事件中的卷名，回到 Pod spec.volumes 确定源类型，再分别查询对应资源和依赖。
+@35
+商店接口不可用，监控面板也读不到 CPU。新人发现镜像标签拼错了，改完后应用显示 Running，就准备宣布恢复。你会让他再证明哪两件事？这次把应用启动、服务连通和指标链路放在同一条时间线上，分开判断是否已经恢复。
+观察实例 → 修复镜像 → 验证就绪地址 → 修复选择器 → 客户端请求 → 检查资源指标 API → 分开报告业务与监测
+为什么修好一个错误会暴露另一个？|错误镜像使 Pod 无法就绪，这已经足以解释为什么没有可用后端。此时选择器也可能写错。把镜像修正后，如果运行的 Pod 和服务端点仍然不一致，就有机会观察第二个故障。把两项修改同时提交，虽然可能更快恢复，却丢失了一次判断因果的机会。
+kubectl top 看的是哪条路径？|节点上的 kubelet 提供资源统计，Metrics Server 收集近期数据，通过聚合 API 的 metrics.k8s.io 暴露给 kubectl top 和资源型 HPA。kubectl get pods 正常只能说明核心 API 工作，不能证明这个扩展 API 健康。先看 APIService 的 Available，再看后端日志里的证书、地址或连接错误。
+CPU 使用率与事故复盘|top 是近期采样，无法直接还原昨天的峰值。CPU 单位 m 与内存 Mi 的含义见第 11 天。如果问题是内存超限，上一容器的终止原因和当时的曲线往往更有价值。事故记录至少标出时间、改动前后证据、尚未验证的风险，以及哪项观察可让你改变判断。
+时间     实例        Service     Metrics;T0       拉取失败    不可达      未测;T1       Ready       仍无端点    未测;T2       Ready       HTTP 成功   单独检查
+describe pods|容器启动证据|区分仓库错误与调度错误。
+EndpointSlice|服务是否有目标|对照 app 值和就绪条件。
+APIService|扩展 API 的注册与可用性|核心 Pod 列表不能代替指标查询。
+top --containers|按容器看近期用量|采样有延迟，不是历史记录。
+:1|限时 25 分钟建立现场|先记录两个用户症状，模拟错误镜像和错误的服务标签。只观察，不急着连改两处。|shop 已创建，当前尚无正常网页|刚创建时出现 ContainerCreating 很常见，等到首条有用事件再判断。
+:4|建立第一条证据链|看节点位置、Waiting 原因和服务后端。再加 k get svc shop -o yaml 核对选择器。|镜像失败，端点为空|若看不到失败，检查镜像标签是否真的不存在，确认是实验资源。
+:6|修复应用层|只改镜像，等待 Ready 后立即查 k get endpointslice 与 k get pods --show-labels。|新 Pod Ready，Service 仍未选中它|若此时已能访问，要查是否存在其他同名标签后端或服务规则。
+:9|恢复服务入口|使 selector 与模板一致。等端点同步后再启动一次性探测，避免把控制器同步时间误记为新事故。|service/shop patched⏎Welcome to nginx!|probe 只运行一次；若过早失败，查日志后换一个客户名再请求。
+:12|单独安装与观察指标扩展|已有 Metrics Server 的集群不重复安装。仅在专用 kind 使用官方清单。即使 rollout 超时也要读后续日志。|deployment.apps/metrics-server created 或已有版本|先核实集群已有组件和版本，不能在共享环境覆盖安装。
+:14|把业务和指标分开结案|采样稳定后查看节点与容器数据。若失败，读日志并查 APIService 状态，不要把失败算作测量值为零。|CPU(cores) MEMORY(bytes) 或明确的采集报错|若 kubelet 证书校验失败，按官方要求核对签发链与地址 SAN，不关闭 TLS 验证。
++回到第 11 天检验自动扩容的前提|在专用集群检查 APIService 和指标端点，再看存在的旧 HPA。没有 d11 时只做前两项。|k describe apiservice v1beta1.metrics.k8s.io⏎k get --raw /apis/metrics.k8s.io/v1beta1/nodes⏎kubectl --context kind-cka-lab -n d11 get hpa|能返回采样对象代表这条查询链路已通。HPA 仍需目标 Pod 有合适的请求值和采样。没有可用数据就将监测项标记未通过。
+?一个成功的 probe Pod 显示 Completed，算故障吗？|一次性任务成功结束符合预期。还要查看输出是否为预期页面及请求退出状态。
+?故障处理后要怎样向业务方报告？|说明哪个来源在什么时间拿到了预期响应、哪些指标已恢复、哪些尚未验证。避免仅用“重启过了”作结论。
+@36
+前五周你已经能按章节部署网页、配置权限、排查网络。现在把标题都拿掉，只给你一个交付目标：两个小时后，一个同事要接手你的集群。他只读最后的资源和文件，不看你曾经输入过哪些命令。你会怎样安排这两个小时？
+先读目标与计分 → 标出依赖 → 完成互不阻塞的任务 → 从调用方复测 → 保存必要输出 → 最后检查范围
+先算一道时间题|本卷共 11 题，若预留 5 分钟读题、25 分钟验收，剩 90 分钟，平均每题约 8 分钟。这个平均值用来发现卡点，不能强制每题都花 8 分钟。一个两分钟就能完成的查询不需要花十分钟美化，等待镜像期间可以去做没有依赖的对象。先记下回来后第一条检查命令。
+把题意画成依赖关系|“一个应用需要读取配置并允许客户端访问”，其中配置和网络入口可以先写，验证必须等新模板和后端都就绪。授权任务往往独立。若一条任务要求“仅生成文件”，创建对应真实资源可能超出题面。读题时给需要提交的文件、需要保持的对象及需要实际验证的结果分别做记号。
+如何给自己诚实评分？|用三种证据区分完成程度。声明存在，说明你选对了对象。控制器反馈正确，说明集群已经做了相应处理。真实调用成功，才证明相应使用者能完成动作。题面要求禁止操作时还要有负向证据。评分卡采用明确的分项分数，未核实的条目先留空，复盘再补做。
+00–05 分钟   通读，核对环境，标记文件题;05–65 分钟   第一遍，优先确定性高的任务;65–95 分钟   攻克依赖与故障点;95–120 分钟  回读目标、文件及运行状态
+对象题|名字与字段准确|不要让默认命名空间决定最终答案。
+运行题|能达成预期结果|记录真实调用来源和返回。
+文件题|路径与内容都对|相对路径以本卷工作目录为准。
+权限题|允许与拒绝都测试|检查模拟身份及目标范围。
+:1|复盘第一组交付条件|先检查对象的名字、容器、资源请求和目标规模，等最后一次变更后再统一核实可用副本。|api 期望 3，CPU 50m，内存 32Mi|如果前一题已做对，复盘时不要重复创建。只在空白重做环境里使用这些参考命令。
+:3|复盘入口与配置|比较服务前后端端口，观察配置引用导致的版本变化。|api 对外 8080，后端 80，MODE 引用 theme|若模板多次更新，先等最后一次完成再读取环境。
+:6|复盘权限题|对照账号、角色和绑定三者的命名空间。角色只包含 get 与 list。|主体 d36:audit 已绑定 read|如果仍然允许删除，查其他绑定，不能仅靠读角色 YAML 下结论。
+:9|复盘最终请求|先等应用稳定，再读取客户端日志。使用已经完成的 check 时只执行 logs。|响应正文包含 Welcome to nginx!|若探测创建过早，确认就绪地址后换名重新验证，记录第一次失败的原因。
++交卷后怎样定位自己把分丢在哪一层？|在现有 d36 做只读抽查。把对象和状态分开记录，再对未通过的任务回到对应天。|k get deploy,rs,pods,svc,pvc⏎k get events --field-selector type=Warning⏎k get role,rolebinding⏎ls -l policy.yaml nodes.txt|检查该卷文件是否真的存在。对象创建成功却功能失败时先查依赖和事件；文件缺失先检查当前工作目录。
+?三条任务共用同一个应用，其中一条故障会怎样影响得分？|按评分卡逐项核查。仍能验证的字段可以独立计分，需要真实响应的部分不能凭意图给分。
+?为什么给所有命令加上 || true 反而容易丢分？|它掩盖失败状态，可能让后续步骤使用错误对象或空变量。预期失败应单独解释且核实具体原因。
+@37
+昨天考试里，一道题你花了 14 分钟，最后一个字母改对就成功了。真正的损失可能来自前 13 分钟在查错误的地方。今天选出三处失分，重新演一遍当时的决策过程，找出第一条本可以早些看到的证据。
+原始题面 → 当时的第一判断 → 找到能反驳的证据 → 空白环境重做 → 改一个条件 → 次日再讲
+先把事实和结论拆开|“网络坏了”是解释，“客户解析到地址、EndpointSlice 中没有后端”是观察。记录观察时带上时间、来源、对象身份和命令。复盘时如果日志过期了，就写明缺少证据。把后来才知道的答案塞回当时的记录，会让你低估自己在定位上花的时间。
+定位、知识、执行、验收四类差错|如果你已经知道需要调整端口，却一直在错误的名字空间操作，属于定位。若不知道 port 与 targetPort 区别，属于知识。若清楚区别却写错 JSON 路径，属于执行。若任务已创建却没看到真实请求失败，属于验收。四类问题分别需要范围检查、原理解释、短命令训练和结果验证。
+把 8 分钟的重做变成可迁移的能力|第一次复盘允许看官方文档。第二次关闭解法，换名字和空间，从零恢复。第三次让题目只改变一个条件，例如把端口错换成选择器错。若你还会使用同一条修改命令，说明记住的是答案而没有学会辨认差异。下次训练的重点要落到第一条分叉证据。
+14 分钟错题   0–2 分读题，2–11 分猜 DNS，11–14 分修复;更早的证据   比较 DNS 与后端地址，先确认哪一跳失败;下轮目标     前两分钟取得能区分两种原因的输出
+定位|操作对象错|回放主机、上下文和名字空间。
+知识|机制解释错|画出对象关系并找一个反例。
+执行|语法或路径错|空白终端连续重建三次。
+验收|停止太早|把预期写成一条真实请求或字段比较。
+:1|先读 d36，不修改原卷|保存当前目标、实际副本和端点。不同对象可能已经变化，要在记录中注明采集时刻。|可见上一轮对象或空列表|若昨天已清理环境，从笔记回放，不能根据空列表推定昨天没创建。
+:3|复查被禁止的动作|读者账号不能删除 Pod。还要配一条 list 的正向验证才能排除完全没有授权的情况。|no|若只有 no，核对身份与允许项是否真的存在。
+:4|把练习移到 d37|重新生成一个不同名称的双副本应用，给自己计时，完成后不要照抄昨天的资源名称。|deployment.apps/retry created|若资源冲突，先判断是不是上次重做的残留。
+:6|用一个字段证明完成|直接读取 availableReplicas。再与 spec.replicas 比较，避免只看一次 created。|2|字段为空可能还未汇报，检查 Pod 与 rollout 状态。
++能否在另一个名字空间重现“选择器为空”的症状？|创建入口后只改一次服务标签，再恢复。记录你会先执行哪一条区分 DNS 和端点的命令。|k expose deploy retry --port=80⏎k patch svc retry -p '{"spec":{"selector":{"app":"absent"}}}'⏎k get pods --show-labels⏎k get svc retry -o yaml⏎k patch svc retry -p '{"spec":{"selector":{"app":"retry"}}}'⏎k get endpointslice|名称与 Service 都存在，变化落在标签匹配上。等待控制器同步后复查端点，给出改动前后的对照。
+?为什么一次只改一个条件？|这样复测时才能说明哪个变量解释了观察结果。若一次改三处，成功后依然不知道哪个条件必要。
+?昨天的错误是语法正确但少写了输出文件，该怎样安排训练？|把题面要求转成文件名、目录、格式、排序四项，并在最后执行 pwd、ls、head 等只读核对。
+@38
+今天同时收到两张工单。一个用户没有权限列出 Pod，另一位用户已经提交任务却一直没有节点。大家都说“集群没让我跑起来”。如果你给第二个人加管理员权限，会解决调度问题吗？先把 API 边界与调度边界画出来。
+客户端身份 → 授权与准入 → 对象保存 → 硬条件过滤 → 绑定到 Linux 节点 → 运行时执行
+第一张工单先查谁在发请求|命名空间里有 reviewer 并不等于当前 kubectl 正在使用这个身份。管理员通过 --as 做权限查询，才能复现指定主体的允许范围。list 是访问集合，get 是访问单个对象。只给 list 的角色可能看到列表却无法执行 get pod 具体名称，最小授权要按题面决定是否增加动词。
+第二张工单先查对象在哪里|当 create 被 Forbidden 拒绝时，不能指望调度器为未创建的目标产生事件。若对象存在且没有绑定，看看 PodScheduled 条件与事件。required 的节点亲和性先筛选资格，不存在满足条件的节点时，给调用者更多 API 权限不会改变硬件标签。
+用一张判别表结束争论|先问“以谁的身份操作”。再问“资源是否已被保存”。最后问“哪个组件已经报告成功”。三问足以把大量请求分成权限、准入、调度和运行阶段。更改之前写下预期，修改之后用同一主体、同一空间复测。只用管理员验证阅读权限会产生假阳性。
+Forbidden                    → 请求未获准;Pod 存在，NODE 为空           → 查调度条件;Pod 已绑定，容器 Waiting      → 查节点与运行时;Pod Ready，调用者仍看不到它   → 回到身份和范围
+ServiceAccount|被测主体|检查命名空间和准确名称。
+list / get|集合与单体操作|分别测试，不暗中扩大范围。
+requiredDuringScheduling…|硬性节点筛选|检查实际标签及匹配表达式。
+spec.nodeName|已选位置|绑定成功不保证进程已运行。
+:1|设置一个只有列表权限的角色|分清角色与绑定，保持作用域 d38。|reviewer、listing 角色与绑定创建|若 RoleBinding 的 ServiceAccount 指向其他名字空间，先修主体。
+:4|正反两面验证|删除权限应被拒绝，列表权限应被允许。两条分别运行。|no⏎yes|若两项都失败，检查当前管理者是否有 impersonate 权限。
+:6|用硬亲和性选 Linux|逐层读 required、nodeSelectorTerms、matchExpressions、In 和 values。检查 k get nodes -L kubernetes.io/os。|pod/task created|若字段校验失败，先 k explain pod.spec.affinity --recursive 核对数组层级。
+:7|验证绑定与节点属性|等 Ready 后看 NODE，再把该节点实际标签与题面要求比较。|task  1/1  Running  …  cka-lab-control-plane|没有节点名时查看调度事件；已有节点名时查容器状态。
++有列表权限，能否直接读取一个具体 Pod？|分别模拟两个请求。第三条只读节点标签，使用当前课程管理员身份。|k auth can-i list pods --as=system:serviceaccount:d38:reviewer⏎k auth can-i get pods --as=system:serviceaccount:d38:reviewer⏎k get nodes -L kubernetes.io/os|预期 yes、no、可见 linux。最后一条不代表 reviewer 能读节点，注意是谁发起查询。
+?优先级提高能让 Linux 节点变成 Windows 吗？|不能。优先级与抢占可能影响资源竞争，无法改变操作系统标签及运行环境。
+?读取 Pod 成功，读取日志 Forbidden，还需要加哪个资源？|只在业务需要时增加 pods/log 的 get 权限，不必授予所有资源通配权限。
+@39
+你要在五分钟内交付一个三副本应用和一份只含 Pod 名称、镜像的列表。手写整份 YAML、从文档复制再修改、从命令生成骨架各需要多少时间？今天把输入速度、查字段时间和等待集群的时间分开记录。
+读清产物 → 客户端生成骨架 → explain 核对路径 → 服务端预检 → 实际提交 → JSONPath 精确提取 → 复核文件
+怎样把长字段路径拆短？|先用 explain deployment 看最上层对象，再按 spec、template、spec、containers、resources 往下钻。第一个 spec 属于 Deployment，第二个 spec 属于 Pod。containers 是一个列表，在 JSONPath 中需要索引或遍历，在 explain 查询里则直接使用字段名。两种语法不能照搬。
+两种 dry-run 分别回答什么？|client 主要用于本地生成资源，不能证明服务端存在对应类型、权限正确或准入放行。server 让 API 执行支持试运行的校验和准入流程，不持久化目标。真实创建后还要经历调度、拉镜像和就绪判断。预检通过不代表运行通过。
+怎样避免输出文件看上去有字就交卷？|JSONPath 的 range 遍历列表，当前对象用点号取字段，双引号内写换行。若题目要求两列无标题，先看一遍屏幕再定向到文件。Shell 在执行命令前可能先截断目标，所以命令失败后仍可能有空文件。用 wc -l、head 和实际副本数交叉检查。
+输入  .items 是集合;循环  range .items[*];取值  .metadata.name 与 .spec.containers[0].image;输出  每个对象一行，最后关闭 end
+-o yaml|查看完整声明|先看层级，再缩小查询范围。
+--dry-run=server|服务器预检|不会创建真正运行的应用。
+custom-columns|简单表格|无表头用 --no-headers。
+jsonpath|循环和指定分隔符|外层使用单引号避免 Shell 干扰。
+:1|用干净骨架起步|确认进入 d39 本地工作目录。先用 cat speed.yaml 核对 metadata 和模板，再查资源字段位置。|文件含 replicas: 2 和 image: nginx:alpine|文件为空时检查生成命令和当前写权限。
+:3|先预检再真正提交|比较两次输出中的 server dry run 提示。实际 apply 成功才有需要等待的进程。|created (server dry run)⏎deployment.apps/speed created|被准入拒绝时先按错误字段修改清单，避免连续提交相同错误。
+:5|等就绪后输出两列|先输出当前的两个实例，注意查集合时 items 与查单对象的路径不同。|speed-…-a nginx:alpine⏎speed-…-b nginx:alpine|没有分行时检查换行符与 end，多个容器时确定要输出哪一个。
+:7|从两个副本切到三个|记录变更开始与结束时间。再看 speed.yaml 是否也被改写。|deployment.apps/speed scaled⏎successfully rolled out|在线 scale 不改本地清单，下一次 apply 可能把副本数恢复到文件中的值。
++生成一份有格式要求的交付文件|不要给文件加表头。检查行数与是否存在空列。|k get pods -l app=speed -o custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image --no-headers > images.txt⏎wc -l images.txt⏎head images.txt⏎k get deploy speed -o jsonpath='{.spec.replicas}{"\n"}'|稳定后通常三行。若出现额外行，确认是否在滚动替换或有其他同标签 Pod。
+?执行 server dry-run 后立刻 get 不到对象，为什么？|试运行的目的就是允许服务器验证但不保存对象。要创建仍需正常提交。
+?命令耗时很久都花在拉镜像，怎样改进考试节奏？|先确认任务已提交并没有明显错误，记录回来检查的命令，在等待期间做独立任务。不要把等待时间全算到 YAML 书写速度上。
+@40
+第二场模拟里，你接手的是别人已经部署过的应用。用户要求修好它，并且保留现有入口。把资源删光再重建，也许最终页面看起来一样，但地址、身份和已有引用都可能变了。今天把范围控制作为独立的验收条件。
+读取变更前证据 → 标出哪些对象必须保留 → 确认故障发生的层级 → 小范围更新 → 等待协调完成 → 回放原请求 → 按字段核实
+为什么要在修改前多花一分钟？|保存基线的目的是让你能够证明变化发生在哪。Deployment 的 UID、Service 的 UID 和地址代表现有对象的身份，Pod 的 UID 在发布新模板时会自然变化。把这两种身份混为一谈，要么不敢做正常更新，要么错误地删掉服务。先在题面里标出必须保留的对象。
+把变更分为声明、传播和业务三个阶段|命令返回 patched 表示 API 接受某个改动。各控制器还需要时间同步。就绪条件、后端地址和真实客户端响应应分开看。当一处错误被消除，另一处错误可能才会显现。先记录中间状态，避免在控制器尚未追上时继续叠加猜测性的修改。
+两场卷子如何公平比较？|A 卷强调从零创建，B 卷加入保留原对象、变更模板和验收文件的要求。总分只能粗略反映差异。把两场题按照对象定位、写入变更、等待和验证四项分别记时。如果这次少了因看错名字空间导致的失分，但在验证环节仍用管理员替代业务用户，下轮要练的是请求主体。
+变更前记录  身份、实际入口、当前健康状况;操作后读取  对象是否仍为原对象，目标字段是否改变;最终验收    原调用方式是否恢复，额外约束是否仍成立
+UID|资源身份|独立于名称，确认是否被替换。
+generation|期望规格的代次|用于和控制器观察进度比较。
+observedGeneration|控制器看到的代次|不能单独当作业务可用证明。
+before.txt|改动前的局部记录|计时前创建一次，复测时不能覆盖。
+:1|修复应用镜像|交卷后再看此处。比较 Deployment 中的镜像引用与容器名字，保留既有资源身份。|deployment.apps/store image updated|修复后仍未就绪时查看最新 ReplicaSet 事件。
+:2|修复服务映射与规模|根据真实端口核对数组位置。保持客户使用的入口不变，先按初始副本要求检查。|service/store patched⏎deployment.apps/store scaled|启用 HPA 后副本数可能动态变化，先记录调整时刻与后续控制条件。
+:5|验证一次性工作负载|查看 Job 完成条件和自己的日志，两者缺一不可。|job.batch/checksum condition met⏎verified|若已经有同名 Job，先读原状态，不重复创建或覆盖答案。
+:8|从指定客户端回放请求|使用题面原端口，不能只测试转发到单个 Pod 的替代路径。|Welcome to nginx!|已存在 buyer 时读取其历史输出，若需要新探测用不同临时名字并区分记录。
++交卷后核对保留约束|比较准备阶段的 before.txt 与实际对象。这里只读取，不改写原基线。|cat before.txt⏎k get deploy/store svc/store -o custom-columns=NAME:.metadata.name,UID:.metadata.uid > after.txt⏎diff -u before.txt after.txt⏎k get deploy,svc,hpa,job|若两个文件相同，diff 通常没有输出。身份保留仍需配合应用响应才能证明修复成功。
+?两场都得 80 分，但本次少用了 20 分钟，可以怎样复盘？|比较未通过的是不是同一类要求，剩余时间是否真的用于第二次复核，找出一项可量化的提升和一项重复失误。
+?用户要求保留对象，patch 之前应当检查什么？|核对上下文、名字空间、资源类型、名字、当前字段及列表下标，并保留最少必要基线。
+@41
+明天只做轻量检查。今天最后一次集中练习，专挑你以为已经掌握的问题。把上周的故障换一个条件，比如让后端仍存在却无法接收流量，看看你是否会习惯性地再改标签。真正理解一个机制，应该能够预测改动以后哪一项会变、哪一项应当保持不变。
+选出反复失分的机制 → 保留一个正常基线 → 只改一个条件 → 预测输出 → 查证反例 → 修复并向新人讲解
+同一个“打不开”有多少种原因？|名称无法解析、Service 没有匹配的后端、地址存在但未就绪、端口指错、访问受策略限制，都能造成客户端失败。仅凭这个症状不能决定修改什么。把它变成一个更窄的问题，例如“同一客户端现在能否直接访问一个正在服务的后端”，就有了一条能分叉的测试。
+怎样给自己出一题真正的变式？|先明确保持不变的部分。本题保持进程、命名空间和 Service 端口不变，只改变匹配关系。第二轮恢复正确标签，只让一个探针失败。两轮都可能出现 Service 没有可用后端，但前一轮可能没有匹配地址，后一轮可以有地址而 ready 为 false。不能把每种故障都归结为标签问题。
+什么时候算自己真正会讲？|向一名刚做完第一天课程的同事解释。先说网页请求的起点与终点，再告诉他如何凭一次输出区别两个假设。若用了“自动恢复”“网络层问题”一类说法，追问具体由哪个对象、哪个字段和谁的动作实现。最后把同事可能问的反例写下来，隔几小时再回答。
+故障 A   未匹配标签      → 无匹配地址;故障 B   已匹配未就绪    → 地址存在，ready=false;故障 C   端口指错        → 地址就绪，进程不接该端口
+selector|挑选对象|先看服务与 Pod 的实际标签。
+readiness|是否应接收流量|看 Pod 与端点两处条件。
+targetPort|应用目标端口|和进程实际监听对照。
+HTTP 响应|业务层复测|从原请求源重放，核对内容。
+:1|建立一个成功版本|记录当前 Service 的 selector 和切片地址，先确认基线。|verify 就绪，端点列有 PodIP|基线未稳定时先 k get pods --show-labels，避免把旧异常带进实验。
+:5|制造一种失配|不改变镜像和端口。修改 selector 后稍等几秒，核对端点变化与实际标签。|Service 仍在，匹配地址消失|如有其他匹配 lost 的对象，则先重新划分干净的实验空间。
+:9|修复单一变量|只将 selector 调回 verify。确认端点重新出现后再发请求。|service/verify patched，切片出现地址|若读到旧缓存，稍候重复 get；不要立即删除应用。
+:12|从调用方验收|读取新客户的日志，之后用下一组命令单独构造未就绪场景。|Welcome to nginx!|若首次请求在同步之前失败，核实准备时间再使用新的探测名称。
++不改 selector，能否让匹配的地址暂时不就绪？|创建独立的 Pod 与 Service，使用文件探针。观测前后两个 EndpointSlice 的条件。|k run gate --image=nginx:alpine --labels=app=gate --overrides='{"spec":{"containers":[{"name":"gate","image":"nginx:alpine","readinessProbe":{"exec":{"command":["test","-f","/tmp/ready"]},"periodSeconds":2}}]}}'⏎k expose pod gate --port=80⏎k wait --for=jsonpath='{.status.phase}'=Running pod/gate --timeout=120s⏎k get endpointslice -l kubernetes.io/service-name=gate -o yaml⏎k exec gate -- touch /tmp/ready⏎k wait --for=condition=Ready pod/gate --timeout=60s⏎k get endpointslice -l kubernetes.io/service-name=gate -o yaml|同一 IP 的 ready 可以从 false 变为 true。等待异步同步后核对，两次 selector 不变。把它与 verify 丢失地址的情况分开。
+?客户希望你保证“永不失败”，两次 200 能否支持这个结论？|不能。需要界定时间、负载、故障类型和采样，公开测量边界与不可覆盖的条件。
+?原题已经做对，明天复习时最该问自己什么？|哪一条观察会推翻我现在的结论？能举出反例并给出区分命令，说明不只是记住了操作顺序。
+@42
+今天只做一件事，把六周学过的内容变成拿到题目后能重复使用的习惯。你在练习机上每天都用 k 函数，但考场可能给出不同主机、指定的 SSH 目标或配置文件。一个完全正确的 YAML 如果落在错误地方，仍然没有满足题目。
+确认主机与范围 → 从题面提取必须保留的条件 → 找最小操作 → 回读资源字段 → 按要求验证功能 → 时间允许再复核
+第一分钟怎样避免“熟练地做错”？|先看任务给出的目标系统和连接要求，按照说明进入指定机器。核对 context、资源作用域及文件目录。题目可能要求操作现有对象，也可能只要求把结果存成文件。不要从上一题继承命名空间变量，更不能把本地课程里的 kind-cka-lab、d42 或脚本别名当作考场约定。
+用一次请求串起六周|如果题目是修复网页，先确定对象是否存在。再看期望副本是否被控制器处理、是否已绑定节点、容器有没有启动、探针是否就绪。接着从调用方核实服务名、端口、地址与网络策略。应用需要文件时再核实卷和配置。考试时不必每次都从头查到底，要从当前证据最有区分力的一步开始。
+考前最后一次查规则|以报名后台的当前清单为准，核对个人姓名与证件、预约时区、设备检测、监考软件和房间要求。查看官方 FAQ 的考试环境版本及允许资源页面，区分在考试桌面内可查的资源与平常用的学习材料。不要假定个人笔记、外部聊天或本地课程可以使用。今天不更新系统也不重新搭建所有组件。
+管理请求 → API 接收 → 控制器创建 → 调度器绑定 → 节点运行;业务请求 → 名称解析 → 服务入口 → 就绪后端 → 应用处理;恢复验证 → 从同一个调用方重新请求，核对结果
+主机与上下文|在哪里执行|先看题面指定入口，再用只读命令核对。
+命名空间与对象|修改谁|集群级资源不受 -n 限制。
+交付文件|保存到哪里|核对绝对路径、格式与条目数。
+验收条件|何时停止|以题目要求的状态或真实功能为准。
+:1|只读检查当前实验环境|这是本地热身，不是正式考试登录步骤。核实当前上下文和节点列表。|kind-cka-lab，节点 Ready|如果环境未启动，今天可用以往笔记完成口述，不为最后一题重搭集群。
+:3|查一次权限和一个字段|can-i 在本机实验身份下测试创建权限；explain 用来复习字段含义。|yes，restartPolicy 的类型及说明|若没有权限，先确认当前身份，不要擅自修改考场角色。
+:5|生成一份不会部署的清单|只检查 kind、name、image 和默认副本设置。注意 dry-run 与保存文件的差异。|kind: Deployment，name: warmup|输出到屏幕并未生成提交文件；题目要求保存时才用重定向。
+:6|证明没有产生工作负载|观察本次试运行后命名空间内的 Pod。若原本有资源，按名字与标签区分。|新环境通常 No resources found|仅看 Pod 列表还不够，下面再直接查询 Deployment 对象。
++一条查询怎样判断你到底创建了什么？|确认主机、工作目录和当前身份，再直接查询预览中使用的对象名。|hostname⏎pwd⏎kubectl config current-context⏎k get deployment warmup --ignore-not-found⏎k get deploy -o name|干净的 d42 里没有新增 warmup。若发现已有同名对象，先查创建时间，不要把它删掉。最后关掉资料复述六周主线。
+?正式环境无法使用个人别名 k，第一步怎么做？|直接用完整 kubectl 命令并遵循当题目标主机与配置要求，不要粘贴课程的环境初始化脚本。
+?如何决定暂时跳过一道题？|记录已完成的部分和下一条能区分假设的命令。如果继续尝试只是在重复同一猜测，先去完成其他确定任务，预留回来验证的时间。

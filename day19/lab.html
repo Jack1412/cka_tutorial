@@ -1,18 +1,49 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 用 RBAC 验证最小权限 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="19" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 19　/　WEEK 3　·　75 分钟　·　kind</div><h1>用 RBAC 验证最小权限</h1><p>只能让值班账号看 Pod 和日志，如何证明它不能删？</p></div><h2>实验任务</h2><p>用管理员模拟实验 ServiceAccount，执行正向和反向权限测试。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 用 RBAC 验证最小权限 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="19" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 19　/　WEEK 3　·　75 分钟　·　kind</div><h1>用 RBAC 验证最小权限</h1><p>只能让值班账号看 Pod 和日志，如何证明它不能删？</p></div>
+<section><h2>实验任务</h2><p>用管理员模拟实验 ServiceAccount，执行正向和反向权限测试。</p><p><strong>交付物</strong>　交付主体、资源、动词、范围四列权限矩阵。</p><a href="tutorial.html#part3">回到教程查原理</a></section>
+<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
 export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
 kubectl --context kind-cka-lab get nodes
 kubectl --context kind-cka-lab create namespace d19 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
 k(){ kubectl --context kind-cka-lab -n d19 &quot;$@&quot;; }
 mkdir -p &quot;$HOME/.cka42/day19&quot;
 cd &quot;$HOME/.cka42/day19&quot;
-k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create serviceaccount reader
-k create role read-pods --verb=get,list,watch --resource=pods,pods/log
-k create rolebinding allow-read --role=read-pods --serviceaccount=d19:reader
-who=system:serviceaccount:d19:reader
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><label>先预测。你会观察哪个对象，什么结果会推翻你的判断？<textarea aria-label="先预测。你会观察哪个对象，什么结果会推翻你的判断？" data-save="plan" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<section><h2>开始操作</h2><h3 id="step1">实验一　创建独立身份</h3><p>reader 是本次的被测主体。后续命令仍由课程管理员提交。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create serviceaccount reader</pre></div><small>预期现象示例</small><samp class="sample">serviceaccount/reader created</samp><p><b class="caution">如果与你的结果不一致</b>　同名账号已存在时先排查历史绑定，避免测试被其他权限污染。</p><h3 id="step2">实验二　定义权限再建立关联</h3><p>先用 k get role read-pods -o yaml 对照 verbs 与 resources。确认 RoleBinding 指向 d19 的 reader。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create role read-pods --verb=get,list,watch --resource=pods,pods/log
+k create rolebinding allow-read --role=read-pods --serviceaccount=d19:reader</pre></div><small>预期现象示例</small><samp class="sample">role.rbac.authorization.k8s.io/read-pods created
+rolebinding…/allow-read created</samp><p><b class="caution">如果与你的结果不一致</b>　若提示禁止提升权限，确认自己在专用 kind 集群及拥有相应授权。</p><h3 id="step3">实验三　验证两条应该允许的请求</h3><p>who 是模拟身份字符串，不是访问凭据。检查 list 和 get 的子资源路径。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>who=system:serviceaccount:d19:reader
 k auth can-i list pods --as=&quot;$who&quot;
-k auth can-i get pods --subresource=log --as=&quot;$who&quot;
-k auth can-i delete pods --as=&quot;$who&quot;
-kubectl --context kind-cka-lab -n default auth can-i list pods --as=&quot;$who&quot;</pre></div><section><h2>验收与项目</h2><div class="call">预期 yes、yes、no、no。若无法模拟身份，确认当前实验管理员拥有 impersonate 权限。</div><p>交付主体、资源、动词、范围四列权限矩阵。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　读取日志为何可能比查看 Pod 需要更多权限？</summary>日志请求访问 pods/log 子资源，可能暴露业务内容，需单独授权。</details><details><summary>02　怎样复用一个角色给三个 Namespace？</summary>定义一个 ClusterRole，分别创建三个 RoleBinding 指向它。</details><details><summary>03　有一个 RoleBinding 后请求仍被拒绝先比对什么？</summary>比对主体的名字空间与名称、roleRef、资源和动词，确认请求的目标空间。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>只能让值班账号看 Pod 和日志，如何证明它不能删？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day18/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day20/tutorial.html">下一天 →</a></footer></body></html>
+k auth can-i get pods --subresource=log --as=&quot;$who&quot;</pre></div><small>预期现象示例</small><samp class="sample">yes
+yes</samp><p><b class="caution">如果与你的结果不一致</b>　can-i 提示不能 impersonate 时说明测试者没有模拟资格，不能直接判定 reader 的权限。</p><h3 id="step4">实验四　验证两条应该被拒绝的请求</h3><p>预期拒绝时命令退出码可能非零，逐行运行。这里只做授权查询，不实际删除。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k auth can-i delete pods --as=&quot;$who&quot;
+kubectl --context kind-cka-lab -n default auth can-i list pods --as=&quot;$who&quot;</pre></div><small>预期现象示例</small><samp class="sample">no
+no</samp><p><b class="caution">如果与你的结果不一致</b>　若出现 yes，列出其他绑定以及所属组，查是否还有更宽泛的权限。</p></section>
+<section><h2>加练　角色还在，拿掉绑定会怎样？</h2><p>只移除 d19 本课刚创建的 allow-read，测试一次，再恢复原绑定。</p><details><summary>独立尝试后查看操作与原因</summary><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k delete rolebinding allow-read
+k auth can-i list pods --as=system:serviceaccount:d19:reader
+k get role read-pods
+k create rolebinding allow-read --role=read-pods --serviceaccount=d19:reader
+k auth can-i list pods --as=system:serviceaccount:d19:reader</pre></div><p>没有其他授权时结果从 no 回到 yes，说明角色规则需要通过绑定对主体生效。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>把 RBAC 命令还原成一份人能读懂的授权表</h3><p>同样是只读权限，能查一张具体的配置，并不等于能列出整个空间的配置。</p><p>下面为同一个 reader 添加一条仅限指定对象名字的规则。</p><p>保留原来的 Pod 权限，用来观察允许范围怎样累加。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create configmap public-info --from-literal=version=1
+k create configmap internal-info --from-literal=version=2
+k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: one-config}
+rules:
+- apiGroups: [&quot;&quot;]
+  resources: [&quot;configmaps&quot;]
+  resourceNames: [&quot;public-info&quot;]
+  verbs: [&quot;get&quot;]
+YAML
+k create rolebinding one-config --role=one-config --serviceaccount=d19:reader</pre></div><small>结果示例</small><samp class="sample">Role one-config 已保存；RoleBinding one-config 将它关联给 reader</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>apiGroups</td><td>核心资源写空字符串，apiVersion 中的 v1 是版本，不要把它填进 groups。</td></tr><tr><td>resources</td><td>这里写 API 资源的复数名 configmaps。角色不会随便匹配 Secret。</td></tr><tr><td>resourceNames</td><td>限定请求目标为 public-info，不是按标签匹配，也不会自动授权同前缀名字。</td></tr><tr><td>verbs</td><td>只有 get，不给 list、watch 或修改权限。真实场景还要核对已有绑定。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>你能预测下面五条请求中几条应该成功吗？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>who=system:serviceaccount:d19:reader
+k auth can-i get configmap/public-info --as=&quot;$who&quot;
+k auth can-i get configmap/internal-info --as=&quot;$who&quot;
+k auth can-i list configmaps --as=&quot;$who&quot;
+k auth can-i list pods --as=&quot;$who&quot;
+k get cm public-info --as=&quot;$who&quot;</pre></div><p>预期依次为 yes、no、no、yes，最后取得 public-info 的元数据。</p><p>原有 RoleBinding 没被覆盖，reader 仍能列 Pod。</p><p>不能靠再加一个窄角色来撤销已有宽权限。</p></details></section><section><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get rolebinding -o yaml</td><td>从主体找到目标角色。</td></tr><tr><td>k get clusterrolebinding</td><td>排查是否存在作用域更大的允许项。</td></tr><tr><td>k auth can-i delete pods --as=system:serviceaccount:d19:reader</td><td>只查询预期禁止的操作，不真正执行删除。</td></tr></tbody></table></section>
+<section id="finish"><h2>核对结果，提交今天的作品</h2><div class="call">预期 yes、yes、no、no。若无法模拟身份，确认当前实验管理员拥有 impersonate 权限。</div><p>交付主体、资源、动词、范围四列权限矩阵。</p><label>记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。<textarea aria-label="记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷测试</h2><details><summary>Q1　读取日志为何可能比查看 Pod 需要更多权限？</summary><p>日志请求访问 pods/log 子资源，可能暴露业务内容，需单独授权。</p></details><details><summary>Q2　怎样复用一个角色给三个 Namespace？</summary><p>定义一个 ClusterRole，分别创建三个 RoleBinding 指向它。</p></details><details><summary>Q3　有一个 RoleBinding 后请求仍被拒绝先比对什么？</summary><p>比对主体的名字空间与名称、roleRef、资源和动词，确认请求的目标空间。</p></details><details><summary>Q4　想允许读 Deployment，apiGroups 和 resources 分别怎么写？</summary><p>apps 和 deployments。还要明确是 get、list 还是 watch，以及应该在哪个空间绑定。</p></details><details><summary>Q5　查看 Pod 日志和进入 Pod 执行命令等价吗？</summary><p>不等价。执行命令涉及 pods/exec 子资源，在常见调用方式中需要 create 权限，不能随手授给只读账号。</p></details><label>我原来以为… 哪个观察让我改变了想法？<textarea aria-label="我原来以为… 哪个观察让我改变了想法？" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>只能让值班账号看 Pod 和日志，如何证明它不能删？</p><p>请用今天的「从请求拆出授权属性」给一位新人解释。从你亲眼看到的结果讲起，补上一种结果会不同的情况。回看<a href="tutorial.html#part1">最初的预测</a>，把讲不清的地方改写一遍。</p>
+<div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“我只建了一个只读 Role，他为什么还能删 Pod？”</b></p><p>你提交了一份只有 get、list 的角色并成功绑定。模拟该账号执行权限查询时，delete 仍返回 yes。</p><div class="call">分别用一条正例和一条反例证明权限边界。说清测试的是哪一个具体身份。</div><details><summary>先讲一遍，再看参考回答</summary><p>列出所有相关的 RoleBinding 和 ClusterRoleBinding。查绑定时不要只搜索账号名字，还要考虑属于哪些组和名字空间。授权会把允许规则累加，给用户加一个只读角色并不能取消过去已经授予的写权限。需要找到真正使 delete 成立的那条路径，避免误删别人的授权。</p></details></div><p class="tip"><b>收尾提醒　</b>只清理 d19 的实验账号和角色。不要为通过练习去改集群原有的系统授权。</p><label>最终解释和明天要问自己的问题<textarea aria-label="最终解释和明天要问自己的问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成任务，用证据解释结果，并回答变式题。</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day18/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day20/tutorial.html">下一天 →</a></footer></body></html>

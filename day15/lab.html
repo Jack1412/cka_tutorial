@@ -1,26 +1,53 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 准备两台 kubeadm 节点 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="15" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 15　/　WEEK 3　·　150 分钟　·　虚拟机</div><h1>准备两台 kubeadm 节点</h1><p>kubelet 一直重启，一定是安装失败吗？</p></div><h2>实验任务</h2><p>仅在两台新虚拟机分别执行。确认没有需要保留的 containerd 配置，关闭本次启动的 swap，若重启要再次检查。使用 containerd 1.x 和同一小版本组件。</p><div class="note">仅限第 15 天的一次性虚拟机。核对 hostname、上下文和快照。不同主机的命令分段执行。禁止在宿主机、共享或生产环境操作。</div><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>hostname
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 准备两台 kubeadm 节点 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="15" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 15　/　WEEK 3　·　150 分钟　·　虚拟机</div><h1>准备两台 kubeadm 节点</h1><p>kubelet 一直重启，一定是安装失败吗？</p></div>
+<section><h2>实验任务</h2><p>仅在两台新虚拟机分别执行。确认没有需要保留的 containerd 配置，关闭本次启动的 swap，若重启要再次检查。核对 containerd 版本和 cgroup 设置，并使用同一次版本组件。</p><p><strong>交付物</strong>　保存两台机器的资源、地址、版本和快照名称，凭据不入笔记。</p><a href="tutorial.html#part3">回到教程查原理</a></section>
+<div class="note">仅限第 15 天的一次性虚拟机。核对 hostname、上下文和快照。不同主机的命令分段执行。禁止在宿主机、共享或生产环境操作。</div><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><label>先预测。你会观察哪个对象，什么结果会推翻你的判断？<textarea aria-label="先预测。你会观察哪个对象，什么结果会推翻你的判断？" data-save="plan" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<section><h2>开始操作</h2><h3 id="step1">实验一　两台虚拟机各自核实身份</h3><p>核实主机名、私网地址、swap 与快照。不要把后续系统命令复制到宿主机。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>hostname
 ip -br a
-swapon --show
-sudo swapoff -a
+swapon --show</pre></div><small>预期现象示例</small><samp class="sample">cka-cp 或 cka-w1
+私网网卡 UP</samp><p><b class="caution">如果与你的结果不一致</b>　身份重复或网段重叠时在此停止。用 hostnamectl 和虚拟机网络设置纠正。</p><h3 id="step2">实验二　两机准备内核网络</h3><p>swapoff 只改变当前启动。两个模块分别支持叠加文件系统和桥接网络过滤。sysctl 文件使转发配置可重载。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>sudo swapoff -a
 sudo modprobe overlay
 sudo modprobe br_netfilter
 printf &#x27;overlay\nbr_netfilter\n&#x27; | sudo tee /etc/modules-load.d/cka.conf
 printf &#x27;net.ipv4.ip_forward=1\nnet.bridge.bridge-nf-call-iptables=1\nnet.bridge.bridge-nf-call-ip6tables=1\n&#x27; | sudo tee /etc/sysctl.d/99-cka.conf
-sudo sysctl -p /etc/sysctl.d/99-cka.conf
-sudo apt-get update
+sudo sysctl -p /etc/sysctl.d/99-cka.conf</pre></div><small>预期现象示例</small><samp class="sample">net.ipv4.ip_forward = 1
+net.bridge.bridge-nf-call-iptables = 1</samp><p><b class="caution">如果与你的结果不一致</b>　内存不足时先关掉非必要实验服务。缺少内核模块时确认使用的是虚拟机而非普通容器。</p><h3 id="step3">实验三　两机安装与配置运行时</h3><p>只在无旧运行时配置的新机器执行。安装后先查 containerd --version，按本课 1.x 配置核对 SystemdCgroup，不能用生成文件覆盖已有服务。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>sudo apt-get update
 sudo apt-get install -y containerd curl gpg ca-certificates
 sudo mkdir -p /etc/containerd /etc/apt/keyrings
 containerd config default | sed &#x27;s/SystemdCgroup = false/SystemdCgroup = true/&#x27; | sudo tee /etc/containerd/config.toml &gt;/dev/null
-sudo systemctl restart containerd
-repo=https://pkgs.k8s.io/core:/stable:/v1.37/deb
+sudo systemctl restart containerd</pre></div><small>预期现象示例</small><samp class="sample">systemctl is-active containerd 返回 active</samp><p><b class="caution">如果与你的结果不一致</b>　若安装得到不同主版本，按官方运行时指南对照插件段与 cgroup 参数。检查配置中 CRI 没有被禁用。</p><h3 id="step4">实验四　两机添加按次版本划分的软件源</h3><p>签名密钥只供这个软件源使用。先读版本列表，找齐本周起点和终点。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>repo=https://pkgs.k8s.io/core:/stable:/v1.37/deb
 curl -fsSL &quot;$repo/Release.key&quot; | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes.gpg
 echo &quot;deb [signed-by=/etc/apt/keyrings/kubernetes.gpg] $repo/ /&quot; | sudo tee /etc/apt/sources.list.d/kubernetes.list
 sudo apt-get update
-apt-cache madison kubeadm
-sudo apt-get install -y kubeadm=1.37.3-1.1 kubelet=1.37.3-1.1 kubectl=1.37.3-1.1
+apt-cache madison kubeadm</pre></div><small>预期现象示例</small><samp class="sample">kubeadm  1.37.4-1.1
+kubeadm  1.37.3-1.1</samp><p><b class="caution">如果与你的结果不一致</b>　找不到两版就先改计划，不能一台安装旧版、另一台直接装最新版。</p><h3 id="step5">实验五　两机锁定版本并检查 CRI</h3><p>检查 kubeadm version、kubelet --version 和运行时响应。此时没有网络插件，NetworkReady 为 false 可能符合预期。</p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>sudo apt-get install -y kubeadm=1.37.3-1.1 kubelet=1.37.3-1.1 kubectl=1.37.3-1.1
 sudo apt-mark hold kubeadm kubelet kubectl
 sudo systemctl enable --now kubelet
-sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock info | head</pre></div><section><h2>验收与项目</h2><div class="call">两机主机名、MAC、产品 UUID 都应不同，containerd 正常，CRI 可响应。若软件源缺少指定版本，先选同一 minor 内现有的两个连续补丁版本并同步调整第 16、18 天。</div><p>保存两台机器的资源、地址、版本和快照名称，凭据不入笔记。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　为什么不直接在日常电脑运行这些命令？</summary>会改变系统运行时、内核参数和软件源，可能影响已有容器。</details><details><summary>02　运行时与 kubelet 的 cgroup 驱动为什么要一致？</summary>两者需要对资源层级和进程归属有一致理解，避免资源管理异常。</details><details><summary>03　新虚拟机重启后 kubelet 报 swap，先核对什么？</summary>swapon --show 检查是否自动重新启用，实验机按计划重新禁用或配置支持的交换策略。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>kubelet 一直重启，一定是安装失败吗？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day14/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day16/tutorial.html">下一天 →</a></footer></body></html>
+sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock info | head</pre></div><small>预期现象示例</small><samp class="sample">RuntimeReady 为 true；kubelet 可能等待配置</samp><p><b class="caution">如果与你的结果不一致</b>　若连接运行时 socket 失败，先检查 containerd 服务和 CRI 插件，暂不执行 init。</p></section>
+<section><h2>加练　开机后还保留了哪些设置？</h2><p>两台虚拟机分别做只读审核，比较内核与软件包的状态。</p><details><summary>独立尝试后查看操作与原因</summary><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>hostname
+ip route
+swapon --show
+sysctl net.ipv4.ip_forward
+sudo grep SystemdCgroup /etc/containerd/config.toml
+sudo systemctl is-active containerd
+apt-mark showhold
+kubelet --version</pre></div><p>正常是 swap 无条目，转发为 1，驱动为 true，三件工具被 hold。若重启后 swap 恢复，重新检查实验机的持久配置。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>把“系统准备好了”拆成可复核的结果</h3><p>一台机器能下载软件不等于它能提供 kubelet 需要的 CRI 服务。</p><p>在两台新虚拟机上各跑下面的只读检查，把每一步的输出按主机名记下来。</p><p>不要复制完整 UUID 到公开仓库。</p>
+<div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>hostnamectl --static
+ip -br address
+ip route
+timedatectl show -p NTPSynchronized
+stat -fc %T /sys/fs/cgroup
+sudo systemctl show containerd -p ActiveState -p SubState
+sudo ctr plugins ls | grep cri
+sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock version
+kubeadm config images list --kubernetes-version v1.37.3</pre></div><small>结果示例</small><samp class="sample">两个不同主机名；实验主线通常为 cgroup2fs;containerd 状态 active，运行时名 containerd，CRI 接口可响应</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>timedatectl</td><td>证书验证和跨主机事件关联依赖时间。NTP 未同步时还要检查两机实际时差。</td></tr><tr><td>ctr plugins ls</td><td>定位运行时插件加载错误。运行时主进程 active 也可能有插件未成功加载。</td></tr><tr><td>crictl version</td><td>直接问 CRI 端点。比单纯检查二进制文件是否存在更接近 kubelet 的连接方式。</td></tr><tr><td>images list</td><td>先知道准备下载哪些镜像。列表正常不代表远端仓库已经可访问。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>kubelet 日志说找不到配置，containerd 却正常。在哪个阶段这个组合合理？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>sudo systemctl status kubelet --no-pager
+sudo journalctl -u kubelet -n 20 --no-pager
+sudo ls -ld /var/lib/kubelet
+sudo test -f /var/lib/kubelet/config.yaml &amp;&amp; echo &#x27;已有节点配置&#x27;</pre></div><p>在干净机器还没有 init 或 join 时，节点配置可能尚未生成。</p><p>初始化完成后仍缺失就要检查 kubeadm 的执行结果、服务参数与实际文件路径。</p><p>不要把尚未初始化和运行中配置丢失当作同一种故障。</p></details></section><section><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>ip -br link</td><td>在两台实验机对比接口和地址，排除复制冲突。</td></tr><tr><td>sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock info</td><td>核实 kubelet 需要的运行时接口是否可用。</td></tr><tr><td>apt-cache madison kubeadm</td><td>查看当前仓库能否提供计划安装的版本。</td></tr></tbody></table></section>
+<section id="finish"><h2>核对结果，提交今天的作品</h2><div class="call">两机主机名、MAC、产品 UUID 都应不同，containerd 正常，CRI 可响应。若软件源缺少指定版本，先选同一 minor 内现有的两个连续补丁版本并同步调整第 16、18 天。</div><p>保存两台机器的资源、地址、版本和快照名称，凭据不入笔记。</p><label>记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。<textarea aria-label="记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷测试</h2><details><summary>Q1　为什么不直接在日常电脑运行这些命令？</summary><p>会改变系统运行时、内核参数和软件源，可能影响已有容器。</p></details><details><summary>Q2　运行时与 kubelet 的 cgroup 驱动为什么要一致？</summary><p>两者需要对资源层级和进程归属有一致理解，避免资源管理异常。</p></details><details><summary>Q3　新虚拟机重启后 kubelet 报 swap，先核对什么？</summary><p>swapon --show 检查是否自动重新启用，实验机按计划重新禁用或配置支持的交换策略。</p></details><details><summary>Q4　能 ping 通对端就能证明 bootstrap 会成功吗？</summary><p>不能。ICMP 可达不代表控制面 TCP 6443、节点通信、镜像下载、证书与时间配置都正常。</p></details><details><summary>Q5　下一步应在哪台机器执行 init？</summary><p>只在计划中的第一台控制节点 cka-cp。若两台都独立 init，就会得到两个不同集群。</p></details><label>我原来以为… 哪个观察让我改变了想法？<textarea aria-label="我原来以为… 哪个观察让我改变了想法？" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>kubelet 一直重启，一定是安装失败吗？</p><p>请用今天的「初始化前的三项检查」给一位新人解释。从你亲眼看到的结果讲起，补上一种结果会不同的情况。回看<a href="tutorial.html#part1">最初的预测</a>，把讲不清的地方改写一遍。</p>
+<div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“拷贝一台已装好的虚拟机，就多了一台可以直接入群的节点。”</b></p><p>两台机器显示相同主机名，私网 IP 却不同。你能确定 kubelet 一定能让它们以两个不同身份注册吗？</p><div class="call">向只有 Docker 经验的同事讲清宿主机、运行时、节点代理和引导工具四者的边界。</div><details><summary>先讲一遍，再看参考回答</summary><p>地址只说明如何到达机器。还要核对主机名、网卡标识、产品 UUID 和是否继承节点凭据。从已入群的节点复制磁盘还可能带走原身份。先准备干净模板，为新机器生成独立身份，核实两机时间、网络与容器运行时，再分别执行初始化和加入。</p></details></div><p class="tip"><b>收尾提醒　</b>保留两台虚拟机与干净快照。下一天只在 cka-cp 初始化，工作节点等待加入。</p><label>最终解释和明天要问自己的问题<textarea aria-label="最终解释和明天要问自己的问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成任务，用证据解释结果，并回答变式题。</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day14/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day16/tutorial.html">下一天 →</a></footer></body></html>

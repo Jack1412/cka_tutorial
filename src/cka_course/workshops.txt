@@ -1,0 +1,993 @@
+@2 一份清单，怎样读出两个容器之间的关系？
+你想让推理容器提供 HTTP 接口，再让同伴容器定期请求这个接口。下面只启动一个 Pod。试着先在纸上圈出每个短横线属于哪一层，再回答需要几个 Pod IP、几个镜像和几个调度决策。
+$k apply -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pair
+  labels:
+    app: pair
+spec:
+  containers:
+  - name: server
+    image: nginx:alpine
+    ports:
+    - containerPort: 80
+  - name: helper
+    image: busybox:1.36
+    command: ["sleep", "3600"]
+YAML
+k wait --for=condition=Ready pod/pair --timeout=150s
+k get pod pair -o wide
+k exec pair -c helper -- wget -qO- http://127.0.0.1/
+k logs pair -c server --tail=5
+=pair    2/2   Running   0   …   10.244.0.9;helper 收到 Welcome to nginx!；server 记录 GET /
+metadata.labels|这里的 app=pair 贴在 Pod 上。可以用 k get pods -l app=pair 找到它，两项容器不会在 Pod 列表中拆成两行。
+spec.containers|两个横线代表两个同级元素。ports 下面还有一个横线，那是 server 的端口列表，不能误认为第三个容器。
+containerPort|描述预期端口，真正打开套接字的是 nginx。删掉该声明并不等于关闭进程的端口。
+-c helper|让 wget 在同伴容器运行。它通过 localhost 找到 server，日志却应该去 server 中读。
+!同一个 Pod，是否意味着写入 helper 的 /tmp 文件也能从 server 读到？
+>k exec pair -c helper -- sh -c 'echo from-helper >/tmp/who'
+k exec pair -c server -- cat /tmp/who
+k get pod pair -o jsonpath='{.spec.nodeName}{"\n"}{.status.podIP}{"\n"}'
+~第二条预期找不到文件。两个容器共享一个网络地址，却各自持有独立的可写文件系统。要传文件，需要为两者显式挂载同一个卷。这个反例比背“Pod 是最小调度单元”多回答了一个关键问题，究竟共享了什么。
+@3 把一次用户报错还原成一份可以交接的记录
+你看到两个 nginx 实例。一个刚才被请求，另一个没有。随便挑一个看日志，查不到请求的概率并不低。现在人为指定请求到达某个实例，再试着在不知道实例名的条件下取证。
+$k create deployment gateway --image=nginx:alpine --replicas=2
+k rollout status deploy/gateway --timeout=180s
+k get pods -l app=gateway -o wide
+one=$(k get pods -l app=gateway -o jsonpath='{.items[0].metadata.name}')
+k exec "$one" -- wget -qO- 'http://127.0.0.1/?order=7301' >/dev/null
+k logs -l app=gateway --prefix --timestamps --tail=50 | grep '7301'
+=pod/gateway-…/nginx  时间戳  … GET /?order=7301 HTTP/1.1 … 200
+-l app=gateway|取回这一组 Pod 的日志。标签匹配的是 Pod，先看 --show-labels 确认范围。
+--prefix|让每条日志标出 Pod 和容器，避免混淆同一镜像的两份输出。
+--timestamps|用时间窗口将一次调用和访问日志对应。多来源拼在一起不保证全局时间排序。
+--tail=50|明确每个来源读多少行，避免大量输出淹没信号，也要意识到过短的窗口可能漏掉请求。
+!你接到一张截图，只有一行 404，没有时间、域名或实例名，怎样验证是同一件事？
+>k exec "$one" -- wget -T 3 -O- http://127.0.0.1/order-7301
+k logs -l app=gateway --since=5m --prefix --timestamps --tail=100 | grep '7301'
+~第一条预期失败。第二条可以看到同一标记下两条不同路径和不同状态码。把时间、请求路径、响应码及实例名一起交接。如果日志搜索为空，先检查来源与窗口，不要直接断言请求未到。
+@4 亲自追踪控制器从一份目标变成多个对象
+把 web 从两个副本扩成四个。请预测此次操作会改变 Deployment 的 UID 吗？会增加一个 ReplicaSet 吗？现有的两个 Pod 会被重新创建吗？别急着 scale，先给更新前后的状态留下可比较的记录。
+$k get deploy,rs,pod -l app=web -o custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid > before.txt
+k scale deployment web --replicas=4
+k rollout status deploy/web --timeout=180s
+k get deploy,rs,pod -l app=web -o custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid > after.txt
+diff -u before.txt after.txt
+k get deployment web -o jsonpath='{.metadata.generation}{" / "}{.status.observedGeneration}{"\n"}'
+=原 Deployment 与 ReplicaSet 的 UID 保留；通常增加两行 Pod;generation / observedGeneration 在控制器处理后趋于一致
+metadata.generation|期望规格变化时可能增长，和 Deployment 历史修订号不能互换。
+status.observedGeneration|控制器已经观察到哪个版本。值赶上来仅说明观察进度，还要核对可用副本。
+diff -u|输出行首的加号通常对应新增对象。有差异时退出码 1 是 diff 的正常语义。
+-l app=web|本实验的命令生成了同名标签。换成手工清单时上层对象未必共享该标签，应按实际元数据查询。
+!如果低峰期把目标降到 0，哪几种对象还会留下？
+>k scale deploy/web --replicas=0
+k get deploy,rs,pod
+k scale deploy/web --replicas=2
+k rollout status deploy/web --timeout=150s
+~等待缩容稳定后，Deployment 和 ReplicaSet 可以留下，即使没有任何活跃 Pod。恢复时控制器依据保留的模板补齐新实例。若两次命令连续太快、中间仍有 Terminating，请等待观察后再恢复。
+@5 同名资源与当前上下文做一次交叉实验
+如果你在 d05 运行 get pods 看见 blue，很容易误以为整个集群只有这一个 blue。我们在另一个专门练习用的空间建立同名对象，再分别通过名称和标签找它们。仅当 d05-alt 尚不存在时创建。
+$kubectl --context kind-cka-lab create namespace d05-alt
+kubectl --context kind-cka-lab -n d05-alt run blue --image=nginx:alpine --labels=app=web,track=preview
+k get pod blue --show-labels
+kubectl --context kind-cka-lab -n d05-alt get pod blue --show-labels
+kubectl --context kind-cka-lab get pods -A --field-selector metadata.name=blue -L track
+=d05       blue  … stable;d05-alt   blue  … preview
+--context|决定连接的目标集群和身份。课内函数 k 已固定了这个参数。
+-n|限定查询空间。名字相同并不会把两个 Pod 关联到一起。
+-A|列出有权读取的所有命名空间。它不会赋予额外权限。
+--field-selector|这里按对象字段 metadata.name 查询。并非 YAML 中的任意字段都支持服务端筛选。
+!若同名的两个对象有不同标签，跨空间的标签查询还能区分它们吗？
+>kubectl --context kind-cka-lab get pods -A -l 'app=web,track=preview' -L track
+kubectl --context kind-cka-lab -n d05-alt delete pod blue
+k get pod blue
+~查询通常只命中 d05-alt 的 blue。删除那里刚创建的对象不会删除 d05 的同名 Pod。确认实验空间为空后，可用 kubectl --context kind-cka-lab delete namespace d05-alt 清理空空间。
+@6 用一份配置同时演示文件和环境变量
+昨天给程序打标签，是在改 API 对象。今天把一份配置信息分别送进进程的环境和文件系统，再只改一次源数据。先猜想两种读取方式在哪个时刻出现差异。
+$k create configmap compare --from-literal=MODEL=v1
+k apply -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata: {name: compare}
+spec:
+  volumes:
+  - name: config
+    configMap: {name: compare}
+  containers:
+  - name: reader
+    image: busybox:1.36
+    command: [sleep, "3600"]
+    env:
+    - name: MODEL
+      valueFrom:
+        configMapKeyRef: {name: compare, key: MODEL}
+    volumeMounts:
+    - {name: config, mountPath: /etc/demo, readOnly: true}
+YAML
+k wait --for=condition=Ready pod/compare --timeout=120s
+k exec compare -- sh -c 'echo "$MODEL"; cat /etc/demo/MODEL; echo'
+=v1;v1
+env.name|容器里的变量名。它可以和 ConfigMap 中的 key 不同，两者由 valueFrom 显式关联。
+configMapKeyRef|从指定名字空间内的配置中选出一个键。必需的键不存在可能阻止容器启动。
+volumes.configMap|将同一个对象作为卷来源。默认情况下键名会成为目录下的文件名。
+readOnly|应用只负责读取。更新动作发生在配置源，不能靠改容器里的投射文件持久化。
+!源对象改到 v2 后，两条读命令都会马上返回 v2 吗？
+>k patch cm compare --type merge -p '{"data":{"MODEL":"v2"}}'
+k get cm compare -o jsonpath='{.data.MODEL}{"\n"}'
+k exec compare -- sh -c 'echo "$MODEL"; cat /etc/demo/MODEL; echo'
+~间隔一段时间再运行最后一行。正常同步后环境仍为 v1，文件变成 v2。这个实验没有修改进程内已缓存的业务值。要保证业务切换，还得验证应用有没有重新读取。
+@7 把“我这里能打开”变成可复核的验收
+客户担心两个副本中有一台没处理过请求。Service 的一次成功请求只能提供一个样本。下面给每个后端临时写入自己的 Pod 名，再从同一个调用方分别做直连和服务访问。这是一次性观测标记，容器重建后它会消失。
+$k run inspector --image=busybox:1.36 -- sleep 3600
+k wait --for=condition=Ready pod/inspector --timeout=120s
+for p in $(k get pods -l app=portal -o name); do
+  k exec "$p" -- sh -c 'hostname > /usr/share/nginx/html/who'
+done
+for ip in $(k get pods -l app=portal -o jsonpath='{.items[*].status.podIP}'); do
+  k exec inspector -- wget -T 3 -qO- "http://$ip/who"
+done
+=portal-…-a;portal-…-b
+hostname|普通 Pod 默认主机名通常来自 Pod 名。这里用它给 HTTP 响应加可区分的标记。
+-o name|输出 pod/名字，可直接作为下一条 kubectl 操作的目标。
+status.podIP|绕开 Service 直达后端。直连成功只验证每个目标本身可达。
+/who|只存在于当前容器的可写层，不能用这种方式长期发布版本信息。
+!通过同一 Service 连续新建十个连接，一定会五五分配吗？
+>k exec inspector -- sh -c 'for i in $(seq 1 10); do wget -T 3 -qO- http://portal:8080/who; done'
+k get endpointslice -l kubernetes.io/service-name=portal -o wide
+~记录两种响应各出现多少次，不要求五五分。短样本分布受连接和流量策略影响。若只出现一个名字，先核对另一个地址是否就绪，再扩大样本，不能从十次请求直接得出永久失效的结论。
+@8 真实走一遍从旧组到新组的交接
+前面的失败是镜像无法下载。现在不换镜像，只给模板加入一个环境变量标记。这样你能在不依赖新镜像的情况下看到一次正常发布，并区分 Deployment 自己的标签和 Pod 模板的变化。
+$k rollout history deploy/api
+k get rs -l app=api
+k set env deployment/api MODEL_RELEASE=v2
+k rollout status deployment/api --timeout=180s
+k get rs -l app=api
+k exec deploy/api -- printenv MODEL_RELEASE
+=一组使用新模板的副本 READY=2，原组逐渐缩到 0;v2
+set env|修改 spec.template 中容器的环境配置，模板变化会触发一次发布。
+pod-template-hash|用来区分模板对应的 ReplicaSet；不用自己生成这个值。
+rollout status|等待当前发布达成目标。客户端超时不会让控制器自动还原。
+exec deploy/api|由客户端选中一个 Pod，因此要等发布完成再用它验证新值。
+!如果只给 Deployment 外层打一个 release 标签，是否再次发布？
+>k label deploy api release=approved --overwrite
+k get deploy api -L release
+k get pods -l app=api -L release
+k rollout history deploy/api
+~只改外层标签通常不增加模板修订，Pod 上的 release 列也不会自动出现 approved。若想让选择器匹配新标签，需要明确改 Pod 模板并考虑滚动过程中两个版本的标签。
+@9 亲手给每个合格节点放一个采集器
+先看现有 DaemonSet 只是读状态。下面创建自己的 agent，用虚构的标签限定节点范围。课程单节点开始时不应该有 cka.example/agent 这个键。若已有该键，跳过这组实验，避免改动别人的设置。
+$k get nodes -L cka.example/agent
+k apply -f - <<'YAML'
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: agent}
+spec:
+  selector: {matchLabels: {app: agent}}
+  template:
+    metadata: {labels: {app: agent}}
+    spec:
+      nodeSelector: {cka.example/agent: "yes"}
+      containers:
+      - name: log
+        image: busybox:1.36
+        command: [sh, -c, "hostname; sleep 3600"]
+YAML
+k get ds agent
+=没有符合条件的节点时，期望数量为 0
+spec.selector|识别受这个 DaemonSet 管理的 Pod，必须和模板标签匹配。
+nodeSelector|决定哪些机器有资格运行这个 Pod。它和上一行选择的对象不同。
+DESIRED|应覆盖的节点数量，来源于节点条件，没有由用户填写的 replicas。
+READY|确认节点上的实例可以工作，要与期望数量一起看。
+!不更新 DaemonSet，只改变一台机器的标签会怎样？
+>node=$(k get nodes -o jsonpath='{.items[0].metadata.name}')
+k label node "$node" cka.example/agent=yes
+k rollout status ds/agent --timeout=150s
+k get ds agent
+k get pods -l app=agent -o wide
+k label node "$node" cka.example/agent-
+k get ds agent
+~从 0 到 1，再逐渐回到 0。最后重新 get 确认。这里是 DaemonSet 控制器根据节点集合主动协调，和普通已绑定 Pod 的调度期亲和性行为要分开理解。
+@10 用真实失败看懂 Job 的重试预算
+一个每次都失败的脚本如果无限启动，会一直浪费资源。现在让脚本主动退出 7，使用 Never 阻止容器在同一个 Pod 内反复重启，让 Job 控制器提供一次重试机会。
+$k apply -f - <<'YAML'
+apiVersion: batch/v1
+kind: Job
+metadata: {name: retry-once}
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: test
+        image: busybox:1.36
+        command: [sh, -c, "echo bad-input; exit 7"]
+YAML
+k wait --for=condition=failed job/retry-once --timeout=200s
+k get pods -l job-name=retry-once
+=正常拉取镜像时出现失败的尝试，Job 最终 Failed
+restartPolicy|Never 让失败实例结束，能清楚看到不同 Pod 的尝试。
+backoffLimit|0 表示本例不再重试；1 表示首次失败后通常允许再试一次。
+activeDeadlineSeconds|约束整个任务允许运行的时间，可能在重试预算耗尽前生效。
+condition=failed|这里主动等待失败。等待命令成功表示故障被观测到，并非业务成功。
+!怎样区分脚本反复失败与根本没拉到镜像？
+>k describe job retry-once
+k get pods -l job-name=retry-once -o custom-columns=NAME:.metadata.name,EXIT:.status.containerStatuses[0].state.terminated.exitCode
+k logs -l job-name=retry-once --prefix
+~脚本真正运行时可以读到 bad-input 和退出码 7。若是仓库错误，可能只有等待状态和拉取事件；超出期限时再检查 Job 最终的 reason。
+@11 自动扩容器计算出了什么，又能改变什么？
+先把命令行创建出的对象翻译成 YAML。它保存了被控制的资源、上下界和指标。HPA 通过目标的 scale 接口修改副本目标，随后仍需要 Deployment、ReplicaSet 和 Scheduler 才有可能获得真正运行的新 Pod。
+$k get hpa web -o yaml
+k get deploy web -o jsonpath='{.spec.template.spec.containers[0].resources}{"\n"}'
+k get hpa web -o jsonpath='{.spec.scaleTargetRef}{"\n"}{.spec.metrics}{"\n"}'
+k get hpa web -o jsonpath='{range .status.conditions[*]}{.type}{"="}{.status}{"  "}{.reason}{"\n"}{end}'
+=scaleTargetRef.kind 为 Deployment，name 为 web;target.type 为 Utilization，averageUtilization 为 40
+scaleTargetRef|要改变哪个工作负载。名字相同的 Service 并不是此次扩缩的直接目标。
+minReplicas|即使用量很低，也不自动降到这个值以下。
+maxReplicas|只给出副本上限，不会提前预留这么多机器资源。
+ScalingActive|查看控制器是否能计算目标；失败时结合 reason 和消息定位。
+!假设每份 CPU 请求 200m，实际 160m，当前 3 份，目标 40%，建议值会超过上限吗？
+>current=3
+usage=160
+request=200
+target=40
+ideal=$(( (current*usage*100 + request*target - 1) / (request*target) ))
+echo "$ideal"
+k get hpa web -o jsonpath='{.spec.maxReplicas}{"\n"}'
+~这个正整数算例输出 6，受限后不超过 5。它不模拟缺失指标或稳定窗口。若实际容量只允许四个实例，即使目标写成五也可能留下 Pending。不要用此计算代替真实指标验收。
+@12 把自然语言写成亲和性清单
+下面的任务要求运行在 Linux 上，希望机器还有 SSD。实验节点没有 SSD 标记也应该可以运行。先顺着缩进读一遍，找到权重那一项，再检查它和硬条件是否在同一级。
+$k apply -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata: {name: prefer-disk}
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - {key: kubernetes.io/os, operator: In, values: [linux]}
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 80
+        preference:
+          matchExpressions:
+          - {key: disktype, operator: In, values: [ssd]}
+  containers:
+  - {name: web, image: 'nginx:alpine'}
+YAML
+k wait --for=condition=Ready pod/prefer-disk --timeout=150s
+k get pod prefer-disk -o wide
+=在普通单节点 Linux kind 中，即使没有 disktype=ssd 仍可 Ready
+required…|硬性条件下面必须有 nodeSelectorTerms，不能直接在这一层写 key。
+preferred…|软性条件是带权重的列表，每项都有自己的 preference。
+weight|当前偏好的相对权重，80 不表示一定有 80% 的任务落在 SSD。
+values|与 In 配合组成允许的集合，单个值也要写成列表。
+!如果把一个表达式写成两个 term，会扩大还是缩小可选范围？
+>k get nodes -L kubernetes.io/os,disktype
+k explain pod.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+k describe pod prefer-disk
+~将同一 term 里的两个必需条件拆成两个 term，会从同时满足变成满足其一，通常扩大范围。单机可以验证偏好不阻止调度，不能验证多候选机器之间的评分高低。
+@13 给一台节点加上两个门槛
+如果一台机器同时有用途限制和维护限制，训练任务只拿到了用途许可，是否还能进入？本实验继续只用 NoSchedule，在同一 Bash 里完成。确认没有已存在的同名污点。先记下最后的清理命令。
+$node=$(k get nodes -o jsonpath='{.items[0].metadata.name}')
+k taint node "$node" cka.example/use=ml:NoSchedule cka.example/window=closed:NoSchedule
+k run partial --image=nginx:alpine --overrides='{"spec":{"tolerations":[{"key":"cka.example/use","operator":"Equal","value":"ml","effect":"NoSchedule"}]}}'
+k get node "$node" -o jsonpath='{.spec.taints}{"\n"}'
+k describe pod partial
+=两条硬污点中只匹配一条；单节点时 partial 等待调度
+key|两个不同键代表两项独立条件。调度器不会因为存在任意容忍就全部放行。
+value|Equal 比较值，同键不同用途仍然需要核对。
+effect|NoSchedule 只考察新的调度。没有使用会驱逐已有业务的 NoExecute。
+Events|若立即查看还没有事件，稍等后再查 FailedScheduling 的具体文字。
+!只撤销维护限制，训练实例能够进入吗？
+>k taint node "$node" cka.example/window:NoSchedule-
+k wait --for=condition=Ready pod/partial --timeout=120s
+k taint node "$node" cka.example/use:NoSchedule-
+k get node "$node" -o jsonpath='{.spec.taints}{"\n"}'
+~剩下的 use 污点恰好有对应容忍，所以正常条件下可以调度。即便等待超时也要删除本次的两项临时污点，不能把下一天的 Pending 误判为新故障。
+@14 为什么探针要独立看待？
+用两份结果做对照。前一节的 flag 通过建立文件改变就绪状态。现在为另一个独立实例设置存活探针，先让进程在启动时写好标记，再手动移除。预期只让这一个练习容器重启一次。
+$k apply -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata: {name: heartbeat}
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    command: [sh, -c, "touch /tmp/alive; exec sleep 3600"]
+    livenessProbe:
+      exec: {command: [test, -f, /tmp/alive]}
+      periodSeconds: 3
+      failureThreshold: 2
+  terminationGracePeriodSeconds: 2
+YAML
+k wait --for=condition=Ready pod/heartbeat --timeout=120s
+k get pod heartbeat -o custom-columns=UID:.metadata.uid,COUNT:.status.containerStatuses[0].restartCount
+=第一次快照记录一个 UID，重启计数通常是 0
+command|每次新容器启动会重建标记，所以故障不会被无限重复注入。
+exec|在目标容器里执行 test，退出码 0 表示健康。
+failureThreshold|需要连续失败两次，单次短暂失败不一定触发动作。
+terminationGracePeriodSeconds|这里只为短练习设置较小的终止宽限，业务进程要根据优雅退出所需时间决定。
+!移除标记，变化的是容器身份还是整个 Pod 的 UID？
+>k exec heartbeat -- rm /tmp/alive
+sleep 15
+k describe pod heartbeat
+k get pod heartbeat -o custom-columns=UID:.metadata.uid,COUNT:.status.containerStatuses[0].restartCount
+~等待探针与退出处理完成后，同一 Pod 的重启计数通常增加一次，Events 中可见探针失败与重启记录。若尚未变化就再次观察，不要连续删除标记。与删除 Pod 的实验对比。
+
+@15 把“系统准备好了”拆成可复核的结果
+一台机器能下载软件不等于它能提供 kubelet 需要的 CRI 服务。在两台新虚拟机上各跑下面的只读检查，把每一步的输出按主机名记下来。不要复制完整 UUID 到公开仓库。
+$hostnamectl --static
+ip -br address
+ip route
+timedatectl show -p NTPSynchronized
+stat -fc %T /sys/fs/cgroup
+sudo systemctl show containerd -p ActiveState -p SubState
+sudo ctr plugins ls | grep cri
+sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock version
+kubeadm config images list --kubernetes-version v1.37.3
+=两个不同主机名；实验主线通常为 cgroup2fs;containerd 状态 active，运行时名 containerd，CRI 接口可响应
+timedatectl|证书验证和跨主机事件关联依赖时间。NTP 未同步时还要检查两机实际时差。
+ctr plugins ls|定位运行时插件加载错误。运行时主进程 active 也可能有插件未成功加载。
+crictl version|直接问 CRI 端点。比单纯检查二进制文件是否存在更接近 kubelet 的连接方式。
+images list|先知道准备下载哪些镜像。列表正常不代表远端仓库已经可访问。
+!kubelet 日志说找不到配置，containerd 却正常。在哪个阶段这个组合合理？
+>sudo systemctl status kubelet --no-pager
+sudo journalctl -u kubelet -n 20 --no-pager
+sudo ls -ld /var/lib/kubelet
+sudo test -f /var/lib/kubelet/config.yaml && echo '已有节点配置'
+~在干净机器还没有 init 或 join 时，节点配置可能尚未生成。初始化完成后仍缺失就要检查 kubeadm 的执行结果、服务参数与实际文件路径。不要把尚未初始化和运行中配置丢失当作同一种故障。
+@16 一次引导在磁盘上留下什么？
+在 cka-cp 的管理员终端中，把第一天看到的四个静态 Pod 和这次生成的文件对在一起。我们只看清单、证书的公开属性及状态，不打印私钥或 admin.conf 的原始内容。
+$sudo ls -1 /etc/kubernetes/manifests
+sudo grep -E -- 'image:|--advertise-address=|--etcd-servers=' /etc/kubernetes/manifests/kube-apiserver.yaml
+sudo openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -subject -dates
+sudo kubeadm certs check-expiration
+kubectl -n kube-system get pods -o wide
+=能找到 apiserver 镜像、监听相关参数、etcd 端点和证书有效期
+--advertise-address|控制面公布的地址。多网卡环境里要核对工作节点能否通过该地址连接。
+--etcd-servers|当前 API 使用哪套存储。本机堆叠环境常见回环地址，外置集群可能不同。
+notAfter|对应证书到期时刻，实际用上面的 -dates 同时查看起止时间。证书有效不意味着所有域名都匹配。
+镜像 Pod|API 中的名字通常含节点名，控制面清单在宿主机文件系统中仍是关键来源。
+!如果本机 crictl 能看到 API 容器，kubectl 仍报证书名字不匹配，是否应该立刻重建控制面？
+>kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}{"\n"}'
+sudo openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -ext subjectAltName
+hostname -I
+~先比对客户端实际使用的名称或 IP 和证书 SAN，再核对路由与主机时钟。证书包含正确名称时应让客户端连接正确端点。不要跳过 TLS 校验，也不要在未确认原因时覆盖原有 PKI。
+@17 从加入命令追踪到工作节点自己的身份
+一张正确的邀请函并不能证明入职手续已经完成。控制面要能看到这个节点持续报告健康，工作节点也应当拥有自己的本地配置。以下先在 cka-cp 执行，不打印真实令牌。
+$kubectl get node cka-w1 -o jsonpath='{.metadata.name}{"\n"}{.status.nodeInfo.kubeletVersion}{"\n"}{.status.nodeInfo.containerRuntimeVersion}{"\n"}'
+kubectl get node cka-w1 -o jsonpath='{range .status.addresses[*]}{.type}{" "}{.address}{"\n"}{end}'
+kubectl -n kube-system get pods --field-selector spec.nodeName=cka-w1 -o wide
+kubectl get pods -A --field-selector spec.nodeName=cka-w1
+=能读出工作节点的 InternalIP、运行时和 kubelet 版本；系统组件已经开始在新机器落位
+status.nodeInfo|由节点报告的信息。和安装软件包的版本对照，可以发现升级后未重启的服务。
+InternalIP|与节点注册和通信相关，不是普通 Pod 的地址。多网卡环境最容易填错。
+--field-selector|按后端节点名查 Pod，适合寻找只在某台机器失败的系统组件。
+kube-system|优先看该节点的网络插件和代理是否就绪，而不是只看控制节点的同类进程。
+!如何检查节点身份已建立，又不把管理凭据复制到工作机？
+>hostname
+sudo test -s /etc/kubernetes/kubelet.conf && echo 'kubelet 配置存在'
+sudo systemctl is-active kubelet
+sudo journalctl -u kubelet -n 15 --no-pager
+~这四行切换到 cka-w1 执行。先确认 hostname。文件存在只是一个条件，服务日志和控制端持续更新的 Lease 才能补充证明。若命令在错误的机器上运行，结果不能用于验收工作机。
+@18 给刚升级的两台机器做一次交接验收
+管理员看到 kubectl version 输出正确，准备宣布维护结束。你知道这里最多说明客户端和 API 的版本。还需要检查每台节点实际运行的 kubelet 版本、可调度状态与更新前就存在的系统工作负载。
+$kubectl version
+kubectl get nodes -o custom-columns=NODE:.metadata.name,KUBELET:.status.nodeInfo.kubeletVersion,UNSCHEDULABLE:.spec.unschedulable
+kubectl get pods -n kube-system -o wide
+kubectl get pdb -A
+kubectl get --raw='/readyz?verbose'
+=两个 KUBELET 都应为 v1.37.4；UNSCHEDULABLE 为空或 false；核心组件恢复
+Client Version|当前命令行工具的版本，不能证明服务端已升级。
+Server Version|当前连接到的 API Server 版本，多控制面还要逐一核对。
+UNSCHEDULABLE|值为 true 时要回看是否仍有未结束的维护，不能看到 true 就盲目 uncordon。
+PDB|确认健康副本预算恢复。PDB 不负责保证强制删除或机器宕机时的可用性。
+!两台机器全是 Ready，能否再提交一个不会长期占用资源的真实任务？
+>kubectl create ns upgrade-check
+kubectl -n upgrade-check create job smoke --image=busybox:1.36 -- echo upgrade-ok
+kubectl -n upgrade-check wait --for=condition=complete job/smoke --timeout=150s
+kubectl -n upgrade-check logs job/smoke
+kubectl -n upgrade-check get pods -o wide
+~仅在 cka-cp、upgrade-check 不存在时执行。看到 upgrade-ok 并核对放置节点。确认这是唯一工作负载后执行 kubectl delete ns upgrade-check。该测试验证调度、启动与日志读取，不能覆盖所有网络与存储能力。
+@19 把 RBAC 命令还原成一份人能读懂的授权表
+同样是只读权限，能查一张具体的配置，并不等于能列出整个空间的配置。下面为同一个 reader 添加一条仅限指定对象名字的规则。保留原来的 Pod 权限，用来观察允许范围怎样累加。
+$k create configmap public-info --from-literal=version=1
+k create configmap internal-info --from-literal=version=2
+k apply -f - <<'YAML'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: one-config}
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["public-info"]
+  verbs: ["get"]
+YAML
+k create rolebinding one-config --role=one-config --serviceaccount=d19:reader
+=Role one-config 已保存；RoleBinding one-config 将它关联给 reader
+apiGroups|核心资源写空字符串，apiVersion 中的 v1 是版本，不要把它填进 groups。
+resources|这里写 API 资源的复数名 configmaps。角色不会随便匹配 Secret。
+resourceNames|限定请求目标为 public-info，不是按标签匹配，也不会自动授权同前缀名字。
+verbs|只有 get，不给 list、watch 或修改权限。真实场景还要核对已有绑定。
+!你能预测下面五条请求中几条应该成功吗？
+>who=system:serviceaccount:d19:reader
+k auth can-i get configmap/public-info --as="$who"
+k auth can-i get configmap/internal-info --as="$who"
+k auth can-i list configmaps --as="$who"
+k auth can-i list pods --as="$who"
+k get cm public-info --as="$who"
+~预期依次为 yes、no、no、yes，最后取得 public-info 的元数据。原有 RoleBinding 没被覆盖，reader 仍能列 Pod。不能靠再加一个窄角色来撤销已有宽权限。
+@20 把同一份应用渲染成两个环境
+有了 Helm 和 Operator 之后，容易把所有变动都归给“自动化”。现在只用 Kustomize 在磁盘上生成两个环境的不同清单，再从集群读取已经安装的 Helm 发行版。区分本地渲染、集群内安装和持续调节。
+$mkdir -p base preview
+k create deploy model --image=nginx:alpine --dry-run=client -o yaml > base/deploy.yaml
+printf 'resources: [deploy.yaml]\n' > base/kustomization.yaml
+cat > preview/kustomization.yaml <<'EOF'
+resources:
+- ../base
+namePrefix: preview-
+replicas:
+- name: model
+  count: 2
+EOF
+k kustomize base
+k kustomize preview
+helm list --kube-context kind-cka-lab -n cert-manager
+=base 输出 model 和 1 个副本；preview 输出 preview-model 和 2 个副本；Helm 记录中可见 cm
+../base|引用另一个包含 kustomization.yaml 的目录。保持基础文件可以单独渲染。
+namePrefix|渲染输出的资源名变化，基础文件本身并未被改写。
+replicas|按资源原名匹配后改变副本目标，检查最终输出而不是猜测覆盖顺序。
+helm list|读取已有 release；单纯 kustomize 渲染不会注册 Helm 发行版。
+!集群中会出现 preview-model 吗？证书申请成功又是哪一层完成的？
+>k get deploy preview-model --ignore-not-found
+k get certificate site -o jsonpath='{.spec.issuerRef.name}{"\n"}{.spec.secretName}{"\n"}'
+k get certificaterequest
+~没有 apply，通常查不到 preview-model。已经提交的 Certificate 由控制器持续处理，下游 CertificateRequest 和生成的 Secret 证明有业务动作发生。渲染模板、提交资源、控制器处理是三个可独立验证的步骤。
+@21 设计一次纸上切换演练，再核对真实成员
+将三台控制节点分成三个故障域，前面放一对能接管地址的负载均衡器。故障一发生，先问还有几票、哪个客户端入口还可达、业务数据是否完整。下面的命令只读取双机实验拓扑，不能把它当成三控制面高可用的实测。
+$kubectl get nodes -o wide
+kubectl -n kube-system get pods -l component=etcd -o wide
+kubectl -n kube-system get pods -l component=kube-apiserver -o wide
+kubectl -n kube-system exec etcd-cka-cp -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key member list -w table
+=本课两台机器通常只有 1 个 etcd 投票成员和 1 个 API Server
+失去工作机|API 仍可能正常，工作负载要看剩余节点资格与容量。不能把 API 健康等同于推理服务可用。
+失去唯一控制机|另一台机器能运行既有容器，不具备新的控制面写入能力。
+三成员失去一台|剩余两票通常能继续提交，但客户入口和网络也必须能够访问健康成员。
+三成员失去两台|失去多数。先做故障隔离和受控恢复，不能让多个互不知情的副本自行接管。
+!如果快照是两小时前的，你能只凭成员健康列表证明训练权重可恢复吗？
+>sudo stat --format='%n %s bytes %y' /root/cka21.db
+sudo etcdutl snapshot status /root/cka21.db -w table
+kubectl get pv
+~在 cka-cp 使用同版本工具。快照修订号与文件时间说明快照本身，PV 列表只显示声明与后端引用。业务卷备份需要单独核实。两小时前的副本也可能超出允许的数据损失窗口。
+@22 从一份访问日志看懂请求的方向
+如果向网页发送请求的是另一个 Pod，nginx 访问日志里的来源 IP 常常会和它自己请求 localhost 时不同。我们不用猜测底层实现，先收集客户端和服务端看到的各自地址，再比对同一路径的两次请求。
+$k get pods -o wide
+k exec client -- ip addr
+k exec web -- ip addr
+ip=$(k get pod web -o jsonpath='{.status.podIP}')
+k exec client -- wget -T 4 -qO- "http://$ip/?source=peer" >/dev/null
+k exec web -- wget -T 4 -qO- 'http://127.0.0.1/?source=self' >/dev/null
+k logs web --tail=12 --timestamps
+=source=peer 对应来自客户端的请求，source=self 对应回环地址
+lo|回环接口只表示当前网络命名空间。两处都有 127.0.0.1 并不意味着它们是同一地址空间。
+eth0|常见的容器主接口名，具体名称可能不同。比较地址时注意掩码长度。
+source=peer|只为日志检索加入的查询参数，不是身份认证凭据。
+remote address|nginx 观察到的来源，经过代理、地址转换或网格时可能与原始客户端不同。
+!如果只能在 web 本地看到日志，能否说 client 一定没有发出请求？
+>k exec client -- ip route
+k get networkpolicy
+k get pod web -o jsonpath='{.status.podIP}{"\n"}'
+~还要核对实际目的地址、网络路径、策略、超时文字和日志采集范围。没有一条日志并不等于没有发过请求。若镜像不带 ip 工具，可以用 k get pods -o wide 先查分配结果。
+@23 把数字目标端口换成名字
+当不同版本的程序监听不同端口时，Service 可以引用一个稳定的端口名。下面给独立的后端声明名为 http 的端口，客户端仍使用 8090。读取清单时特别注意业务镜像仍然是原来的 nginx。
+$k apply -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata: {name: named, labels: {app: named}}
+spec:
+  containers:
+  - name: web
+    image: nginx:alpine
+    ports:
+    - {name: http, containerPort: 80}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: named}
+spec:
+  selector: {app: named}
+  ports:
+  - {name: public, port: 8090, targetPort: http}
+YAML
+k wait --for=condition=Ready pod/named --timeout=120s
+k get endpointslice -l kubernetes.io/service-name=named -o yaml
+=Service 的 targetPort 为 http；切片内的具体端口为 80
+ports[].name|同一数组内可为不同入口命名。Service 这一端名字 public 与容器端口名 http 不要求相同。
+targetPort: http|用字符串在后端容器的命名端口中寻找对应数字。
+containerPort: 80|提供名到数字的映射。若程序实际监听 8080，仅改声明为 80 仍会失败。
+port: 8090|客户端写在 URL 中的端口，与 nginx 的 80 分开。
+!有人把 URL 改成 http://named:80 后失败，是否应把 nginx 改成监听 8090？
+>k exec client -- wget -T 3 -qO- http://named:8090
+k exec client -- wget -T 3 -qO- http://named:80
+k describe svc named
+~第一条通常成功，第二条预期不通。先告诉调用方正确的外部约定。若需求要同时支持第二个入口，可以设计有不同 port 和名称的多端口 Service。
+@24 DNS 名字不变时，什么数据可以改变？
+把今天的普通 Service 和一个无头 Service 放到同一组后端前面。查询两个名字，再把副本数增加一个。只要能区分虚拟入口与成员地址，下次看到同一个域名返回多个 A 记录就不会急着修 DNS。
+$k apply -f - <<'YAML'
+apiVersion: v1
+kind: Service
+metadata: {name: members}
+spec:
+  clusterIP: None
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 80}]
+YAML
+k get svc web members
+k exec probe -- nslookup web.d24.svc.cluster.local
+k exec probe -- nslookup members.d24.svc.cluster.local
+k get pods -l app=web -o wide
+=web 有 ClusterIP；members 的 ClusterIP 显示 None，查询结果对应该组后端
+clusterIP: None|明确请求无头服务，不是等待系统分配虚拟 IP。
+selector|两个 Service 可以匹配同一组 Pod，提供不同的发现方式。
+DNS 返回值|对普通服务关注稳定入口，对无头服务关注具体就绪端点。
+缓存|变更后解析记录可能短时间未更新。记录查询时刻与端点变化，不能只测一次。
+!扩到两个副本后，哪一个名字更可能多返回一个 Pod IP？
+>k scale deploy web --replicas=2
+k rollout status deploy/web --timeout=150s
+k get endpointslice -l kubernetes.io/service-name=members
+k exec probe -- nslookup members.d24.svc.cluster.local
+k exec probe -- nslookup web.d24.svc.cluster.local
+k scale deploy web --replicas=1
+~members 可能返回两个地址，web 的普通 Service IP 保持不变。在缩回之前等 DNS 与端点记录一致。双栈集群需要区分 A 与 AAAA 记录。
+@25 HTTPRoute 为什么能被创建却不能转发？
+这次保留正常入口和 web 后端，另外创建一个域名为 wrong.test 的规则，故意引用不存在的 Service。这个测试让你把 Kubernetes 接受一份对象和 Gateway 实现接受并解析这份路由区分开。
+$k apply -f - <<'YAML'
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: wrong}
+spec:
+  parentRefs: [{name: front}]
+  hostnames: ["wrong.test"]
+  rules:
+  - backendRefs:
+    - name: no-such-backend
+      port: 80
+YAML
+k describe httproute wrong
+k get httproute wrong -o jsonpath='{range .status.parents[*].conditions[*]}{.type}{"="}{.status}{" "}{.reason}{"\n"}{end}'
+=可能出现 Accepted=True 与 ResolvedRefs=False；具体原因读控制器上报
+parentRefs|关联现有的 front。先检查是否有对应控制器写入 status.parents。
+hostnames|只测试独立的 wrong.test，避免改坏前面已验证的两个入口。
+backendRefs.name|决定接下来查找的 Service。拼写错误和 Service 暂未创建都会影响引用。
+conditions|记录每个父入口的反馈。若刚创建还没有结果，等几秒再查，不要立即判失败。
+!只修正后端服务名，不动监听器或业务 Deployment，条件会发生什么变化？
+>k patch httproute wrong --type=json -p='[{"op":"replace","path":"/spec/rules/0/backendRefs/0/name","value":"web"}]'
+k get httproute wrong -o yaml
+k get svc web
+~稍等控制器同步，确认已观察到最新代次。若转发仍在另一个终端运行，执行 curl -H 'Host: wrong.test' http://127.0.0.1:18080/ 核实。做完用 k delete httproute wrong 清理这条练习路由。
+@26 第二条允许规则会覆盖第一条吗？
+在删除 d26 之前做这次实验。原策略只允许 access=yes。现在增加另一份独立策略，目标仍然是 web，来源改为 access=no，先预测 friend 是否会失去访问权限。所有命令在 cka-cp 同一终端执行。
+$k apply -f - <<'YAML'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: also-other}
+spec:
+  podSelector: {matchLabels: {app: web}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {access: "no"}}
+    ports: [{protocol: TCP, port: 80}]
+YAML
+k get netpol
+sleep 4
+for p in friend other; do k exec "$p" -- wget -T 3 -qO- http://web; done
+=策略同时存在时两个客户端均应能访问
+only-friend|原策略仍然匹配目标，允许的来源没有被第二条策略替换。
+also-other|第二条独立规则扩大允许集合，针对 TCP 80 的新连接。
+podSelector|这里的来源键和值都要匹配；同一个命名空间没有该键的 Pod 不在这两条规则中。
+新连接|对已经建立的连接，各插件行为可能不同。每次 wget 重建连接再判断。
+!删除第二条规则，能否恢复到第一轮的结果？
+>k delete networkpolicy also-other
+sleep 4
+k exec friend -- wget -T 3 -qO- http://web
+k exec other -- wget -T 3 -qO- http://web
+~friend 仍成功，other 再次失败。把这次两组和基线合成六格通信矩阵。最后可在 cka-cp 执行 kubectl delete ns d26，仅清理本课创建的空间。
+@27 从已有 PVC 找到真正的存储位置
+应用团队说“我用了持久化，所以换机器肯定能读到”。要回答这个问题，必须先确认绑定的是本地卷、网络存储，还是某种具有拓扑约束的块设备。今天只读取元数据，不直接访问底层数据目录。
+$volume=$(k get pvc disk -o jsonpath='{.spec.volumeName}')
+echo "$volume"
+k describe pvc disk
+k get pv "$volume" -o yaml
+k get sc standard -o yaml
+k get pod reader -o wide
+=绑定关系从 d27/disk 指向一个 PV；kind 中常见 local-path 与节点约束
+spec.volumeName|声明最终绑定的 PV 名字。为空时先停在 PVC 事件，不要把空变量代入后续命令。
+spec.claimRef|从 PV 反向核实申请名字空间、名字和 UID，避免只看相似的卷名。
+nodeAffinity|限制哪些节点可以访问这个卷。拥有读写权限不代表设备已挂到任意主机。
+local / hostPath / csi|实际字段依后端而定。StorageClass 还会提供供给器名称，卷里可能只有其中一种实现。
+!只读证据能不能说明另一台空机器可以恢复数据？
+>k get pv "$volume" -o jsonpath='{.spec.nodeAffinity}{"\n"}{.spec.storageClassName}{"\n"}{.spec.persistentVolumeReclaimPolicy}{"\n"}'
+k get pod reader -o jsonpath='{.spec.nodeName}{"\n"}'
+~不能。从约束可以判断可能的放置范围。要证明跨节点恢复，需要支持该行为的存储、另一可用节点以及受控的数据校验。今天只得出了同一节点上更换 Pod 后数据仍在的结论。
+@28 没有动态供给器，可否手工匹配一份申请？
+在这个独立练习里创建一个只供 kind 验证绑定逻辑的静态 PV。它声明一个全新练习路径，不创建消费者、不读写主机文件。生产多节点持久化不要照搬 hostPath。先执行 k get pv cka-static-28，若已存在就停止。
+$k apply -f - <<'YAML'
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: cka-static-28}
+spec:
+  storageClassName: ""
+  capacity: {storage: 256Mi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  hostPath: {path: /tmp/cka-static-28}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: manual}
+spec:
+  storageClassName: ""
+  volumeName: cka-static-28
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 128Mi}}
+YAML
+k get pvc manual
+k get pv cka-static-28
+=申请 128Mi，绑定到声明容量 256Mi 的 PV；待控制器同步后两者均显示 Bound
+storageClassName|显式空字符串表示不使用动态类，与省略后可能被填入默认类不同。
+volumeName|预先选择 PV，仍要核对申请容量、访问模式和类别。
+capacity|这里是调度绑定的声明容量。示例 hostPath 本身不提供真实的硬配额。
+Retain|删除声明后保留原卷身份与数据清理责任。
+!申请量更小，剩下的容量会立刻分给第二份 PVC 吗？
+>k get pv cka-static-28 -o jsonpath='{.spec.claimRef.name}{"\n"}'
+k delete pvc manual
+k get pv cka-static-28
+~一个 PV 在这种绑定模型里只与一个声明绑定，容量差值不会自动拆分成另一份 PV。确认是本次创建且未写入数据的演示对象后，可执行 k delete pv cka-static-28 清理其元数据。不要误删原先动态生成的保留卷。
+@29 看不见 Pod 时，调度器该背锅吗？
+前两种故障都有 Pod。第三种故障只让 Deployment 和 ReplicaSet 出现，却让它们创建 Pod 时被准入规则拒绝。为了不影响已有资源，使用全新专属空间。若 d29-quota 已存在请跳过。
+$kubectl --context kind-cka-lab create ns d29-quota
+q(){ kubectl --context kind-cka-lab -n d29-quota "$@"; }
+q create quota zero --hard=pods=0
+q describe quota zero
+q create deploy limited --image=nginx:alpine
+q get deploy,rs,pods
+q describe rs
+q get events --sort-by=.metadata.creationTimestamp
+=配额生效后 Pod 创建被拒，ReplicaSet 事件可能出现 FailedCreate 与 exceeded quota
+ResourceQuota|只对这一个命名空间计算。本课临时把允许的活跃 Pod 数设为 0。
+Deployment|对象本身和它要控制的 Pod 不是同一资源；保存前者不保证后者被准入。
+ReplicaSet|作为 Pod 申请者，最可能持有创建失败的错误信息。
+调度器|只有待调度对象已经存在时才能观察它。此时查不到对应的容器日志。
+!在这个新建的练习空间把上限从 0 调成 1，是否必须重建 Deployment？
+>q patch quota zero --type merge -p '{"spec":{"hard":{"pods":"1"}}}'
+q rollout status deploy/limited --timeout=180s
+q get deploy,rs,pods
+~通常控制器会重试，配额允许后创建一份副本。若配额控制器刚初始化，稍候再观察。确认没有其他对象后 kubectl --context kind-cka-lab delete ns d29-quota，仅清理这次额外空间。
+@30 一个正常退出的应用，为什么也显示 BackOff？
+把完全一样的打印命令交给一个独立 Pod 和一个 Deployment。前者退出后不再启动，后者由长时间运行的声明管理。注意两者都能够输出 done，只有观察退出码、策略和生命周期才能解释差异。
+$k run once --image=busybox:1.36 --restart=Never --command -- sh -c 'echo done; exit 0'
+k create deploy repeat --image=busybox:1.36 -- sh -c 'echo done; exit 0'
+k wait --for=jsonpath='{.status.phase}'=Succeeded pod/once --timeout=120s
+k get pods
+k get pod once -o jsonpath='{.spec.restartPolicy}{"\n"}'
+k get deploy repeat -o jsonpath='{.spec.template.spec.restartPolicy}{"\n"}'
+=once 可显示 Completed；repeat 的 Pod 可能在 Completed、启动和 CrashLoopBackOff 间变化
+Never|容器正常退出后不再尝试启动，适合一次性诊断。
+Always|即便主进程正常结束也会继续尝试让容器运行。
+exit 0|说明进程正常退出，不保证满足一个常驻应用的交付目标。
+BackOff|重复重启后的等待机制，本身无法说明发生的是业务异常还是正常退出。
+!请先等 repeat 至少发生一次重启，再观察上一次退出状态。完成后清理这个循环实例。
+>r=$(k get pods -l app=repeat -o jsonpath='{.items[0].metadata.name}')
+k get pod "$r" -o jsonpath='{.status.containerStatuses[0].lastState.terminated}{"\n"}'
+k logs "$r" --previous
+k delete deployment repeat
+~看到 exitCode 0 与 done 后仍有重启，解释应回到控制器和重启策略。若此程序本来就只运行一次，用 Job 等批处理机制表达结束条件。
+@31 同一个报警，三台不同机器的证据怎样判断？
+假设值班群里传来三行消息。甲是 Ready=False、Lease 在更新；乙是 Ready=Unknown、Lease 停止；丙是 Ready=True、SchedulingDisabled。先把每种情况对应到健康、通信与维护三个维度。只在 cka-cp 上读取本次真实节点，三个例子是推理题。
+$kubectl get node cka-w1 -o jsonpath='{range .status.conditions[*]}{.type}{"  "}{.status}{"  "}{.reason}{"\n"}{end}'
+kubectl get node cka-w1 -o jsonpath='{.spec.taints}{"\n"}'
+kubectl get pods -A --field-selector spec.nodeName=cka-w1 -o wide
+kubectl get events -A --field-selector involvedObject.kind=Node,involvedObject.name=cka-w1
+=读实际 Ready、Pressure、污点、Pod 分布。正常节点不需要出现三类演示症状。
+甲|通信可能正常，节点正在主动报告问题。查 Ready 那一行的 message、CRI 和 CNI。
+乙|先确认时间和到 API 的链路，必要时从工作机本地检查服务和系统资源。
+丙|查看是否有维护计划。节点健康与是否接收调度是不同状态。
+事件范围|Node 为集群级对象，相关事件可能不在应用名字空间里，跨空间查询再按对象筛选。
+!如果控制端显示 Unknown，但在工作机上 containerd 仍有多个运行容器，你能宣布服务一定还可用吗？
+>hostname
+sudo systemctl is-active kubelet
+sudo systemctl is-active containerd
+sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock ps
+~上面切换到 cka-w1。容器进程仍在不等于用户能到达。还要从原客户端检查请求、端点和策略。维护记录里明确每个证据由哪台机器、哪个时间观测。
+@32 不改变运行状态，做一次组件定位演习
+下面在 cka-cp 建立一份控制面组件清单。选择一条你最不熟悉的组件，尝试解释它失效时哪个 API 对象仍能创建、哪个后续动作会停止。只读取本地状态，不编辑控制面清单。
+$kubectl -n kube-system get pods -o wide
+kubectl -n kube-system get lease kube-scheduler kube-controller-manager
+sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock ps -a
+sudo grep -E -- 'image:|--kubeconfig=' /etc/kubernetes/manifests/kube-scheduler.yaml
+sudo journalctl -u kubelet --no-pager -n 15
+=控制面容器可见，正常部署中应有调度器和控制器管理器的选主租约
+kube-scheduler|新 Pod 可能持续没有 nodeName，但已经运行的容器不依赖每秒重新调度。
+kube-controller-manager|Deployment 存在却不产生 ReplicaSet，或删除没有被补位，需核对相关控制器与准入事件。
+kube-apiserver|资源查询、注册、更新和控制器观察都会受影响。优先排查连接与就绪依赖。
+etcd|持久化存储不可达可能让 API 请求失败，即使进程与端口仍然存在。
+!有 kube-scheduler 容器就一定在正常处理这份 Pod 吗？
+>kubectl get pods -A --field-selector=status.phase=Pending -o wide
+kubectl -n kube-system get lease kube-scheduler -o yaml
+kubectl get events -A --field-selector reason=FailedScheduling
+~不能。应核实 schedulerName、是否已选主、是否有过滤失败事件以及任务是否已经就绪待调度。健康的调度器也会正确拒绝放不下的任务。
+@33 能把同一故障复述成四个可证伪的假设吗？
+保持调用方不变，依次试名称、虚拟 IP、后端 IP 上的正确端口与错误端口。这次不要在看到错误时立即改东西。先给四个格子填上“成功、失败、原因未明”，再决定下一步。
+$vip=$(k get svc web -o jsonpath='{.spec.clusterIP}')
+ip=$(k get pod -l app=web -o jsonpath='{.items[0].status.podIP}')
+for address in web:80 "$vip:80" "$ip:80" "$ip:8088"; do
+  echo "$address"
+  if k exec client -- wget -T 3 -qO- "http://$address/" >/dev/null; then
+    echo OK
+  else
+    echo FAILED
+  fi
+done
+=修复后的本课环境通常为 OK、OK、OK、FAILED
+仅域名失败|检查客户端解析和 DNS 出站；先看 resolv.conf 和 nslookup。
+域名和虚拟 IP 都失败|如果直接访问正确端口成功，继续比较端点、转发规则和流量策略。
+PodIP:80 也失败|回到容器监听、Pod 网络和目标身份，不能只关注服务端口。
+PodIP:8088 成功|意外发现额外监听，检查是否选错工作负载，或镜像和配置已经改变。
+!如果一个 Service 后面有十个副本，只测第一条 IP 会漏掉什么？
+>for address in $(k get pod -l app=web -o jsonpath='{.items[*].status.podIP}'); do
+  echo "$address"
+  k exec client -- wget -T 3 -qO- "http://$address:80/" | head -n 3
+done
+~逐个核对目标并同时记录 READY 条件。不同版本或未就绪实例可能让服务表现为偶发错误。测试全部匹配 Pod 时要区分哪些地址实际被 Service 使用。
+@34 把“对象不存在”改成“对象里少一个键”
+保留同一个命名空间和现有 settings，改用环境变量引用一个不存在的必需键。你会发现容器可能处于 CreateContainerConfigError，和卷挂载前的 FailedMount 不是同一个环节。
+$k apply -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata: {name: env-check}
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    command: [sh, -c, "echo $STAGE; sleep 3600"]
+    env:
+    - name: STAGE
+      valueFrom:
+        configMapKeyRef: {name: settings, key: stage}
+YAML
+sleep 8
+k get pod env-check
+k describe pod env-check
+=常见错误为 couldn't find key stage in ConfigMap …/settings
+STAGE|进程最终看见的变量名字。它可以使用与源键不同的大小写。
+stage|明确要从 settings 取出的键名。已有 mode 不会自动替代 stage。
+valueFrom|需要在创建容器配置时解析。错误可能出现在应用有机会打印日志之前。
+optional|本例没有设为可选。如果改成可选，应先证明缺失变量不会让业务错误运行。
+!只追加一个键，能否让原对象自行启动？
+>k patch cm settings --type merge -p '{"data":{"stage":"demo"}}'
+k wait --for=condition=Ready pod/env-check --timeout=180s
+k logs env-check
+k get cm settings -o jsonpath='{.data}{"\n"}'
+~等待 kubelet 重试后读到 demo，原来的 mode 键仍然存在。和第 6 天对比，这里是在首次启动前修复缺项；已经运行的环境变量不会自动刷新。
+@35 写出别人能复查的事故时间线
+假设交接时有人问“是不是 CPU 太高才让服务失败”。如果当时指标缺失，你就不能把事后一次正常采样当成反证。下面一次性抓取不含敏感内容的结构化字段，保存本机记录，复盘时再核实它们是否属于同一个时刻。
+$date -u > incident.txt
+k get deploy shop -o custom-columns=APP:.metadata.name,GEN:.metadata.generation,OBS:.status.observedGeneration,AVAILABLE:.status.availableReplicas >> incident.txt
+k get pods -l app=shop -o wide >> incident.txt
+k get endpointslice -l kubernetes.io/service-name=shop -o wide >> incident.txt
+k get events --field-selector type=Warning --sort-by=.metadata.creationTimestamp >> incident.txt
+cat incident.txt
+=一份包含记录时间、发布代次、Pod 身份和端点的本地文件
+GEN 与 OBS|声明代次与观察进度；两者相同仍要验证应用响应。
+AVAILABLE|可用副本是否达到目标，结合更新和探针条件阅读。
+ENDPOINTS|名单是否对应当前 Pod 地址，而非先前已被删除的实例。
+Warning|只表示有过异常。事件可能与当前时间错开或已经被清理。
+!可以怎样区分指标 API 没注册、注册后不可用以及暂时没有采样？
+>k get apiservice v1beta1.metrics.k8s.io
+kubectl --context kind-cka-lab -n kube-system get endpointslice -l kubernetes.io/service-name=metrics-server
+k top pod --containers
+~NotFound 先查安装，Available=False 先查条件和服务端点。API 已就绪但刚启动的容器没有测量值时，等待采样后再查。报告里分别写恢复时间、失败证据与未覆盖时段。
+@36 交卷以后，按资源依赖完成 A 卷的第二组任务
+先确认已经提交成绩。下方参考操作供重做时使用，修改前先看是否存在同名对象。前面四项可用分步解法复核。这里处理定时任务、定向调度、存储和网络文件，最后做一次可逆的错误发布。只在本卷空白练习现场运行。
+$k create cronjob tick --image=busybox:1.36 --schedule='15 * * * *' -- date
+k patch cronjob tick -p '{"spec":{"concurrencyPolicy":"Forbid"}}'
+k run pinned --image=nginx:alpine --overrides='{"spec":{"nodeSelector":{"kubernetes.io/os":"linux"}}}'
+k apply -f - <<'YAML'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: disk}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: standard
+  resources: {requests: {storage: 100Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: reader}
+spec:
+  volumes:
+  - name: storage
+    persistentVolumeClaim: {claimName: disk}
+  containers:
+  - name: app
+    image: busybox:1.36
+    command: [sleep, "3600"]
+    volumeMounts: [{name: storage, mountPath: /data}]
+YAML
+k wait --for=condition=Ready pod/reader pod/pinned --timeout=180s
+k exec reader -- sh -c 'echo ok > /data/result'
+k exec reader -- cat /data/result
+cat > policy.yaml <<'YAML'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: clients}
+spec:
+  podSelector: {matchLabels: {app: api}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {role: client}}
+    ports: [{protocol: TCP, port: 80}]
+YAML
+k apply --dry-run=server -f policy.yaml
+=reader 打印 ok；pinned 已就绪；policy.yaml 仅通过预检，没有改变真实通信
+第 5 题|15 * * * * 为每个整点过 15 分钟。*/15 则是每隔 15 分钟一次，两者不能互换。
+第 6、7 题|PVC 使用 100Mi，容器写入的目录是 /data。节点要求放在 Pod 的 spec.nodeSelector，不能只给 Pod 自身贴标签。
+第 8 题|目标选 app=api，来源选 role=client。策略验收的是文件，这里不对集群实际应用，不需要改原客户端标签。
+第 11 题|先确认备份、版本与预算。首个控制面升级 kubeadm、plan、apply 后按计划排空与升级节点组件。工作机逐台 drain、upgrade node、更新 kubelet、验证并 uncordon。PDB 阻止时先检查健康副本和容量。
+!第 9、10 题怎样同时验证回滚成功以及文件里的 Pod 名仍然有效？
+>k rollout status deploy/api --timeout=180s
+k set image deploy/api nginx=nginx:cka-bad
+k rollout status deploy/api --timeout=25s
+k describe pods -l app=api > image-events.txt
+k rollout undo deploy/api
+k rollout status deploy/api --timeout=180s
+k get pod -l app=api -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName --no-headers > nodes.txt
+wc -l nodes.txt
+k get deploy api -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+~错误版本超时是预期。回滚后若仍有终止中的实例，等稳定再导出，核对三行两列。业务还要复查 k exec deploy/api -- printenv MODE、k logs check 和授权正反例。错误发布期间保存的事件至少要有一条真实拉取错误。
+@37 重建一张失分卡，别把一句“粗心”当成答案
+准备一张没有答案的纸。写下昨天最慢的一题，先重建你当时的输入，再把问题中的约束翻成只读检查。下面用授权题示范。如果 d36 已被清理，只在笔记里推演，不要把空集群的输出当昨天的结果。
+$exam_a(){ kubectl --context kind-cka-lab -n d36 "$@"; }
+exam_a get serviceaccount audit
+exam_a get role read -o yaml
+exam_a get rolebinding reader -o yaml
+exam_a auth can-i list pods --as=system:serviceaccount:d36:audit
+exam_a auth can-i delete pods --as=system:serviceaccount:d36:audit
+=目标是主体存在、规则准确、绑定指向正确名字空间，并得到 yes / no
+当时的事实|例如资源已经创建，测试 list 返回 no。不要预先添上“权限系统失效”这样的猜测。
+第一次错误判断|例如连续修改了三次 Role，却没有检查 RoleBinding 的 subject.namespace。
+最低成本证据|一次读取绑定即可核实主体与作用域。先解释为什么这条命令能区分两个假设。
+下次训练动作|换成其他名字空间与资源名，在空白终端独立复现允许和拒绝，不背旧命令。
+!换一个角色名和资源类型，你能否两分钟内得到同样的授权边界？
+>k create sa review
+k create role read-cm --verb=get,list --resource=configmaps
+k create rolebinding use-cm --role=read-cm --serviceaccount=d37:review
+k auth can-i get configmaps --as=system:serviceaccount:d37:review
+k auth can-i delete configmaps --as=system:serviceaccount:d37:review
+~d37 的结构与原题相同，主体和资源都改变了。明确拒绝是成功验收的一部分。若两个结果都为 no，检查是否从旧笔记复制了 d36。
+@38 用一条准入失败把调度与权限分开
+现在给 reviewer 尝试提交一个不会真正创建的对象。用户看到 Forbidden，另一个用户创建的 Pod 却是 Pending。两者都可能被描述为“没有跑起来”，但排查入口不一样。只在课程管理员身份具有模拟权限时执行。
+$k auth can-i create pods --as=system:serviceaccount:d38:reviewer
+k run denied --image=nginx:alpine --dry-run=client -o yaml > denied.yaml
+k create --as=system:serviceaccount:d38:reviewer --dry-run=server -f denied.yaml
+k get pod denied --ignore-not-found
+k get pod task -o wide
+=can-i 返回 no，服务端预检应因授权失败；denied 没有真实创建；task 可见
+client|离线生成可以成功，不代表指定用户获准创建。模板生成阶段没有把它保存到集群。
+server|服务器试运行仍会检查授权。注意区分“不能模拟账号”和“该账号没有创建权限”。
+ignore-not-found|只是把不存在的情形安静处理，不能用它判断谁有创建权限。
+task|已存在的对象可以查事件和节点绑定，未创建的对象没有对应 kubelet 容器。
+!把另一个 Pod 的约束设置为确定不存在的标签，哪一处输出会证明请求已经通过 API？
+>k run unscheduled --image=nginx:alpine --overrides='{"spec":{"nodeSelector":{"cka.example/nonexistent":"yes"}}}'
+k get pod unscheduled -o custom-columns=NAME:.metadata.name,UID:.metadata.uid,NODE:.spec.nodeName
+k describe pod unscheduled
+k delete pod unscheduled
+~限于没有该实验标签的集群。能读到 UID，说明已有资源身份；节点未绑定和调度事件又说明它卡在另一阶段。等待事件出现后再执行最后一行。
+@39 三种输出工具，现场选择一次
+考试要求“每行一个 Pod 名、节点名和镜像名，不能有标题”。你可以用自定义列完成，也可以使用 JSONPath 精确控制分隔符。不要靠剪切 kubectl 默认表格的固定字符位置，因为对象名字变长后列的位置会移动。
+$k get pod -l app=speed -o wide
+k get pod -l app=speed -o 'custom-columns=NAME:.metadata.name,NODE:.spec.nodeName,IMAGE:.spec.containers[0].image' --no-headers
+k get pod -l app=speed -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.spec.containers[0].image}{"\n"}{end}' > report.tsv
+wc -l report.tsv
+head report.tsv
+=稳定后三个 Pod 对应三行；每行三列，TSV 采用制表符分隔
+-o wide|快速人工观察 Pod IP 和节点，不满足精确字段文件题时换一种方式。
+custom-columns|适合固定几个字段，第一行表头通过 --no-headers 控制。
+JSONPath range|遍历集合，显式写出分隔符与换行。查询单个对象时去掉 items 循环。
+容器索引|[0] 只取一个容器。题面要求所有镜像时，必须改为遍历或通配。
+!如果题面指定按名称排序且只交付镜像，如何避免多列和多余标题？
+>k get pods -l app=speed --sort-by=.metadata.name -o 'custom-columns=IMAGE:.spec.containers[0].image' --no-headers > only-images.txt
+wc -l only-images.txt
+cat only-images.txt
+~本例每一行可能都是同一个镜像。除非题面要求去重，否则不能随意加 sort -u，否则三条记录会缩成一条。
+@40 交卷以后，复原 B 卷要求保留的约束
+从干净的 B 卷基线重新练习。完成前面修复、Job 与请求验证后，下面给出探针、HPA、权限、凭据的参考实现。每次改变模板都要等上一个版本稳定。多次重复 apply 或 create 之前先核对对象归属。
+$k patch deploy store --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"nginx","readinessProbe":{"httpGet":{"path":"/","port":80},"periodSeconds":5}}]}}}}'
+k rollout status deploy/store --timeout=180s
+k set resources deploy/store --requests=cpu=100m
+k rollout status deploy/store --timeout=180s
+k autoscale deployment store --min=2 --max=5 --cpu=60%
+k create serviceaccount inspector
+k create role inspect --verb=get --resource=pods,pods/log
+k create rolebinding inspect --role=inspect --serviceaccount=d40:inspector
+k auth can-i get pods --subresource=log --as=system:serviceaccount:d40:inspector
+k auth can-i get secrets --as=system:serviceaccount:d40:inspector
+k create secret generic sample --from-literal=DEMO_TOKEN=fake
+k set env deploy/store --from=secret/sample
+k rollout status deploy/store --timeout=180s
+k exec deploy/store -- sh -c 'test -n "$DEMO_TOKEN"'
+=readiness 路径 /；HPA 2 到 5；日志 yes，Secret no；最后一条返回 0 且没有打印值
+第 4 题|readinessProbe 放在目标容器里，按 nginx 容器名合并。确认原来的转发规则与 UID 没有被改掉。
+第 5 题|100m 为 CPU 请求量，60% 为比例目标。活动副本可以受 HPA 调整，验证时区分配置与即时值。
+第 6 题|对资源本身和日志的 get 分别检查。读取 Secret 被拒绝时，仍可让容器用声明的引用读取自身配置。
+第 11 题|只使用假值。测试非空变量时用 test，不能把“没有任何输出”直接等同成功，还要看退出状态。
+!第 7、8、9 题要交文件，第 10 题要给本机证据。怎样避免把本该只保存的文件误部署？
+>cat > store-route.yaml <<'YAML'
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: store-route, namespace: d40}
+spec:
+  parentRefs: [{name: front}]
+  hostnames: [shop.test]
+  rules:
+  - backendRefs: [{name: store, port: 9000}]
+YAML
+cat > requests.yaml <<'YAML'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cache, namespace: d40}
+spec:
+  storageClassName: ""
+  volumeName: cache-pv
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+YAML
+k get pods -o custom-columns=NAME:.metadata.name,PHASE:.status.phase > phases.txt
+grep checksum phases.txt
+ls -l store-route.yaml requests.yaml phases.txt
+~文件无需部署。读出 checksum 对应的 Succeeded。第 10 题依次说明 kubeconfig 的 API 地址、控制面主机 6443 监听、crictl ps -a 与容器日志、kubelet 的 journalctl 信息。不要在本地宿主机假装它是控制节点。
+@41 请你当一次面试官
+你准备给同事一题“Service 不通”。先建立一个不会影响原项目的独立对象，再故意留下一个能通过验证的层和一个不能通过的层。不告诉对方改动位置，只给调用目标和预期业务结果。
+$k create deploy answer --image=nginx:alpine
+k expose deploy answer --port=8888 --target-port=8008
+k rollout status deploy/answer --timeout=150s
+k run student --image=busybox:1.36 -- sleep 3600
+k wait --for=condition=Ready pod/student --timeout=120s
+k exec student -- nslookup answer
+k exec student -- wget -T 3 -qO- http://answer:8888
+=解析通常成功，第一次业务请求预期失败
+第一问|请说出错误发生在哪一层之前已经有哪些成功证据。只说“服务坏了”不算定位。
+第二问|请给出最小的反证测试。比较 Pod IP 的真实监听与服务端点端口。
+第三问|只能改一个资源，你改哪个字段？要求保留对外约定 8888。
+第四问|请重新用原客户端和原始 URL 验收。不要只用 localhost 证明修复。
+!如果不许删除任何对象，你的最短修复路径是什么？
+>k get endpointslice -l kubernetes.io/service-name=answer -o yaml
+addr=$(k get pods -l app=answer -o jsonpath='{.items[0].status.podIP}')
+k exec student -- wget -T 3 -qO- "http://$addr:80"
+k patch svc answer --type=json -p='[{"op":"replace","path":"/spec/ports/0/targetPort","value":80}]'
+k exec student -- wget -T 3 -qO- http://answer:8888
+~直连成功，切片里原来的 8008 无人监听。改成 80 后等规则同步并复测。若你的第一反应是修改 DNS，请把刚才成功的 nslookup 写进反例卡。
+@42 最后一张只读演练单
+今天不用再给自己创建一道耗时两小时的故障。请从你已经见过的系统组件中选一个，以最少的命令说出它的范围、谁维护它、发生错误后从哪里开始查。以下只读演练使用课程 kind，不改变任何资源。
+$kubectl --context kind-cka-lab -n kube-system get deploy,ds
+kubectl --context kind-cka-lab -n kube-system get pods -o 'custom-columns=NAME:.metadata.name,MANAGER:.metadata.ownerReferences[0].kind,NODE:.spec.nodeName'
+kubectl --context kind-cka-lab -n kube-system get svc
+kubectl --context kind-cka-lab get nodes -o wide
+=找出 CoreDNS、某个 DaemonSet 以及一个静态 Pod 的镜像对象
+看到 ReplicaSet|继续查它的 ownerReferences，解释 Deployment 怎样维护版本与可用副本。
+看到 DaemonSet|先核对节点集合、污点与合格节点数，再问为什么某一台机器缺实例。
+看到 Node|在本课程 kubeadm 布局中结合镜像 Pod 注解与本机清单辨别静态组件。
+看到 kube-dns 服务|解释 Service 名、后端 CoreDNS 与客户 DNS 设置三个不同对象之间的关系。
+!不用背下所有列名，你能在一分钟内找回一个陌生字段并解释它的作用吗？
+>k explain pod.spec.containers.readinessProbe
+k explain service.spec.ports.targetPort
+k explain persistentvolumeclaim.spec.storageClassName
+~把三者连成一句话。后端就绪关系到是否接收常规流量，目标端口决定连接到哪个进程，存储类可能影响卷的绑定与启动。这是一次解释练习，考前不必为这三项重新部署服务。

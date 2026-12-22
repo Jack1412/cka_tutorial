@@ -25,7 +25,9 @@ python3 -m http.server 8042 --bind 127.0.0.1
 | 5 | [故障排查](day29/tutorial.html) | 用日志、事件、端点和指标完成值班复盘 |
 | 6 | [限时模拟与复习](day36/tutorial.html) | [模拟 A](day36/lab.html) 和 [模拟 B](day40/lab.html)，各 120 分钟、11 题、100 分 |
 
-每个 `dayXX/tutorial.html` 包含导入问题、机制解释、类比、具体案例和延伸阅读。`dayXX/lab.html` 包含任务、参考命令、验收标准、项目交付、三道回忆题和复述区。实验先独立尝试，再查看参考操作。错题要留下原判断、反例、修订解释和下一条验证命令。
+Day 1 保留完整入门讲解。Day 2–42 每天有一份八节教程和一份实验手册。先读问题写下预测，跟着案例理解原理，再进入实验页操作。两页共用实验资源，只执行一次。完成主实验后，改变一个条件，在第二个场景中验证自己的解释。最后闭卷回答五道题，用 90 秒回应一位同事的质疑，并留下实际输出与修订后的解释。
+
+从 [Day 2 教程](day02/tutorial.html) 开始前，请确认已按首页准备 cka-lab。Day 1 的 cka-day1 使用另一套配置。模拟卷请通过本机服务打开，在实验页交卷或倒计时结束后查看自评与复盘。重置计时保留笔记和评分，集群中的资源也会保留。
 
 ## 实验范围
 
@@ -35,4 +37,4 @@ python3 -m http.server 8042 --bind 127.0.0.1
 
 ## 编辑与测试
 
-在 `src/cka_course/` 修改教学素材，用 Python 3.8 或更高版本执行 `python3 src/cka_course/build.py` 重建页面。安装 beautifulsoup4 和 PyYAML 后运行 `python3 tests/check.py`，另用 `node --check assets/app.js` 验证前端脚本。检查范围见 [制作记录](docs/progress.md)。
+在 `src/cka_course/` 修改教学素材，用 Python 3.8 或更高版本执行 `python3 src/cka_course/build.py` 重建页面。单独重建 Day 2–42 使用 `python3 src/cka_course/build.py --rest`。安装 beautifulsoup4 和 PyYAML 后运行 `python3 tests/check.py`，另用 `node --check assets/app.js` 和 `node --check assets/exam.js` 验证前端脚本。检查范围见 [制作记录](docs/progress.md)。

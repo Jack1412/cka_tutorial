@@ -1,7 +1,74 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>配置、凭据与稳定入口 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="6" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 06　/　WEEK 1　·　105 分钟　·　kind</div><h1>配置、凭据与稳定入口</h1><p>修改配置后，为什么容器里还是旧值？</p></div><div class="bar"><b>今天要交付的作品</b><a href="lab.html">进入实验 →</a></div><p>画出配置进入容器的两条路径，并说明何时需要重启。</p>
-<section><h2>01　先讲给一个新手听</h2><p>修改配置后，为什么容器里还是旧值？ 用不超过三句话预测结果。先指出谁在做决定，再指出在哪里能看到证据。</p><label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>02　拆开机制</h2><p>ConfigMap 承载普通配置，Secret 承载敏感值。环境变量在进程启动时注入，更新源对象不会刷新已有进程。普通投射卷通常最终更新，subPath 有例外。Service 用选择器寻找后端，给客户端稳定名称。</p><div class="call">把环境变量比作开工时发下的纸质手册。换了总部文档，旧手册仍在手上。Secret 的 base64 只是一种编码，练习只用虚构值。</div><h3>用一个反例检验解释</h3><p>为什么不要将真实 Secret 放进公开 Git 仓库？</p><details><summary>我已回答，核对推理</summary>可逆编码无法隐藏内容，提交历史也可能继续保留旧值。</details></section>
-<section><small>案例推演</small><h3>两种更新时刻</h3><p>09:00 容器取得环境变量 blue。09:05 ConfigMap 改为 green，09:06 旧进程仍读到 blue。09:10 发布新模板，新旧 Pod 可能短暂看到不同值。</p><p><b>要求所有请求严格使用同一版配置时需要考虑什么？</b></p><details><summary>展开推演结果</summary>使用版本化配置与明确发布切换策略。普通滚动更新存在混合版本时间窗。</details></section>
-<section><h2>03　找出解释里的空白</h2><p>将两个来源注入同一个应用。只打印普通配置，检查 Secret 是否存在。</p><label>哪一步还讲不清？我准备用什么现象验证？<textarea aria-label="哪一步还讲不清？我准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><a class="btn" href="lab.html">动手验证 →</a></p></section>
-<section><h2>04　带着问题阅读</h2><p>先查 <a href="https://kubernetes.io/docs/concepts/configuration/configmap/">Kubernetes 官方主题文档</a>，再读 <a href="https://kubernetes.io/docs/concepts/configuration/secret/">Secret</a>。只摘录能改变你第一版解释的条件。</p><p>读到新文件就意味着业务已生效吗？</p><details><summary>查看提示</summary>不一定，应用还要重新读取或支持热加载。</details></section><p id="notice" class="tip"></p></main><footer><a href="../day05/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day07/tutorial.html">下一天 →</a></footer></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>配置、凭据与稳定入口 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="6" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 06　/　WEEK 1　·　105 分钟　·　kind</div><h1>配置、凭据与稳定入口</h1><p>修改配置后，为什么容器里还是旧值？</p></div><div class="pill"><a href="#part1">01 今天要解决什么问题</a><a href="#part2">02 先看整体过程</a><a href="#part3">03 逐个拆开讲</a><a href="#part4">04 案例推演</a><a href="#part5">05 动手实验</a><a href="#part6">06 改变一个条件</a><a href="#part7">07 速查与排障</a><a href="#part8">08 课后测试</a></div>
+<section id="part1"><h2>第一部分　今天要解决什么问题？</h2><p>假设同一份推理镜像要部署到测试和生产环境。</p><p>两边的模型地址不同，访问后端还需要各自的凭据。</p><p>你愿意每改一个地址就重新构建一个几 GB 的镜像吗？我们把镜像、非敏感配置、敏感值和访问入口拆成四份独立资源。</p>
+<h3>今日学习目标</h3><p>将两个来源注入同一个应用。只打印普通配置，检查 Secret 是否存在。</p><div class="call">画出配置进入容器的两条路径，并说明何时需要重启。</div>
+<p>合上笔记，先回忆<a href="../day05/tutorial.html">第 5 天</a>的一个问题。两个版本共存时，怎样只选出生产版？</p><label>先不要查资料。你会怎样回答开头的问题？<textarea aria-label="先不要查资料。你会怎样回答开头的问题？" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section id="part2"><h2>第二部分　先看整体过程</h2><div class="route"><div>ConfigMap / Secret</div><div>Pod 模板中的引用</div><div>新容器环境变量</div><div>nginx 进程；Service</div><div>按 app=web 选择就绪后端</div></div><p>ConfigMap 承载普通配置，Secret 承载敏感值。</p><p>环境变量在进程启动时注入，更新源对象不会刷新已有进程。</p><p>普通投射卷通常最终更新，subPath 有例外。</p><p>Service 用选择器寻找后端，给客户端稳定名称。</p><div class="call">把环境变量比作开工时发下的纸质手册。换了总部文档，旧手册仍在手上。Secret 的 base64 只是一种编码，练习只用虚构值。</div></section>
+<section id="part3"><h2>第三部分　逐个拆开讲</h2><h3>3.1　为什么要区分 ConfigMap 与 Secret？</h3><p>两者都能保存键值。</p><p>普通开关、地址适合 ConfigMap，令牌和密码应走 Secret 及相应权限管理。</p><p>Secret 的 data 用 base64 表示任意字节，能解码回来，保护依赖访问控制、存储加密与使用方式。</p><p>实验里的字符串是虚构的。</p><p>日常工作还要考虑命令历史、日志和代码仓库的泄露风险。</p><h3>3.2　环境变量是在什么时候读的？</h3><p>节点创建容器时解析引用，进程启动时得到一份环境。</p><p>更新 ConfigMap 的 data 并不会自动更新 Deployment 的 Pod 模板，原进程也不会重新从 API 拉取变量。</p><p>rollout restart 给模板增加一次变化，让新 Pod 再读一遍。</p><p>普通配置卷往往最终更新，但 subPath 挂载不会自动刷新，应用还要重新读取文件。</p><h3>3.3　入口能不能保持不变？</h3><p>Service 根据选择器追踪后端，后端 Pod 被替换也可以保留同一个服务名称。</p><p>注意 nginx 不会因为环境里多了 COLOR 就自动把网页改成蓝色。</p><p>本实验以 printenv 验证注入，以 Service 与端点验证流量入口，分别回答两个问题。</p><h3>把刚才的概念放在一起比较</h3><table><thead><tr><th>概念或字段</th><th>用来判断什么</th><th>具体怎么读</th></tr></thead><tbody><tr><td>--from-literal</td><td>创建一个键</td><td>只用练习值，多个键可多次指定。</td></tr><tr><td>set env --from</td><td>生成变量引用</td><td>查看模板中的 valueFrom，区分字面值与引用。</td></tr><tr><td>configMapKeyRef</td><td>指定对象及键</td><td>名称正确但键错误同样会影响创建。</td></tr><tr><td>rollout restart</td><td>触发 Pod 模板更新</td><td>等待 rollout status 成功后再测。</td></tr></tbody></table></section>
+<section id="part4"><h2>第四部分　两种更新时刻</h2><p>09:00 容器取得环境变量 blue。</p><p>09:05 ConfigMap 改为 green，09:06 旧进程仍读到 blue。</p><p>09:10 发布新模板，新旧 Pod 可能短暂看到不同值。</p><samp class="sample">09:00  ConfigMap=blue    进程 A=blue
+09:05  ConfigMap=green   进程 A=blue
+09:06  滚动替换中         进程 A=blue / B=green
+09:08  全部替换完成       进程 B=green</samp>
+<p><b>思考题　</b>要求所有请求严格使用同一版配置时需要考虑什么？</p><details><summary>讲完自己的推理，再看答案</summary>使用版本化配置与明确发布切换策略。普通滚动更新存在混合版本时间窗。</details>
+<label>你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。<textarea aria-label="你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+
+<section id="part5"><h2>第五部分　动手实验</h2><p>将两个来源注入同一个应用。只打印普通配置，检查 Secret 是否存在。</p>
+<p><a href="lab.html">打开独立实验手册 →</a>　正文与手册使用同一组资源，选一处执行即可。手册可记录实际输出。</p>
+<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d06 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d06 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day06&quot;
+cd &quot;$HOME/.cka42/day06&quot;
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><h3 id="step1">实验一　创建配置和演示凭据</h3><p>普通开关名 COLOR，模拟敏感键 DEMO_KEY。两个对象与 Pod 放在同一命名空间。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create configmap settings --from-literal=COLOR=blue
+k create secret generic demo --from-literal=DEMO_KEY=training-only</pre></div><small>预期现象示例</small><samp class="sample">configmap/settings created
+secret/demo created</samp><h3 id="step2">实验二　让两个来源进入模板</h3><p>先创建 web，再加入两个引用，最后建立 80 端口的入口。连续的模板修改可能出现多个短暂的 ReplicaSet。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deployment web --image=nginx:alpine
+k set env deployment/web --from=configmap/settings
+k set env deployment/web --from=secret/demo
+k expose deployment web --port=80</pre></div><small>预期现象示例</small><samp class="sample">deployment.apps/web … updated
+service/web exposed</samp><h3 id="step3">实验三　验证初始进程</h3><p>等待最终版本。只输出颜色，通过 test 的退出状态验证演示键是否非空。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k rollout status deployment/web --timeout=180s
+k exec deploy/web -- sh -c &#x27;echo &quot;$COLOR&quot;; test -n &quot;$DEMO_KEY&quot;&#x27;</pre></div><small>预期现象示例</small><samp class="sample">deployment &quot;web&quot; successfully rolled out
+blue</samp><h3 id="step4">实验四　只更新源对象</h3><p>patch 后立即读取旧进程。先猜颜色，再核对 ConfigMap 自己的值。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k patch configmap settings --type merge -p &#x27;{&quot;data&quot;:{&quot;COLOR&quot;:&quot;green&quot;}}&#x27;
+k exec deploy/web -- printenv COLOR</pre></div><small>预期现象示例</small><samp class="sample">configmap/settings patched
+blue</samp><h3 id="step5">实验五　让新进程重新求值</h3><p>restart 后等到滚动更新完成，再读一次环境，检查 Service 的名称和地址是否变化。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k rollout restart deploy/web
+k rollout status deploy/web --timeout=120s
+k exec deploy/web -- printenv COLOR</pre></div><small>预期现象示例</small><samp class="sample">deployment.apps/web restarted
+green</samp><div class="call"><b>验收</b>　修改后仍为 blue，滚动重启后才变成 green。Service 名称保持 web。</div></section>
+<section id="part6"><h2>第六部分　改变一个条件</h2><h3>把生效时刻和 UID 放在一起</h3><p>做一次反向切换。每次都记下当前 Pod 身份、环境和入口，区分源数据变化与进程替换。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get pods,svc -o wide
+k patch cm settings --type merge -p &#x27;{&quot;data&quot;:{&quot;COLOR&quot;:&quot;blue&quot;}}&#x27;
+k get cm settings -o jsonpath=&#x27;{.data.COLOR}{&quot;\n&quot;}&#x27;
+k exec deploy/web -- printenv COLOR
+k rollout restart deploy/web
+k rollout status deploy/web --timeout=180s
+k get pods,svc -o wide
+k exec deploy/web -- printenv COLOR</pre></div><details><summary>先预测，再对照解释</summary><p>源变为 blue 时进程仍为 green，替换后为 blue。服务的 ClusterIP 保留。对比模板引用比对比网页颜色更直接。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>用一份配置同时演示文件和环境变量</h3><p>昨天给程序打标签，是在改 API 对象。</p><p>今天把一份配置信息分别送进进程的环境和文件系统，再只改一次源数据。</p><p>先猜想两种读取方式在哪个时刻出现差异。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create configmap compare --from-literal=MODEL=v1
+k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: Pod
+metadata: {name: compare}
+spec:
+  volumes:
+  - name: config
+    configMap: {name: compare}
+  containers:
+  - name: reader
+    image: busybox:1.36
+    command: [sleep, &quot;3600&quot;]
+    env:
+    - name: MODEL
+      valueFrom:
+        configMapKeyRef: {name: compare, key: MODEL}
+    volumeMounts:
+    - {name: config, mountPath: /etc/demo, readOnly: true}
+YAML
+k wait --for=condition=Ready pod/compare --timeout=120s
+k exec compare -- sh -c &#x27;echo &quot;$MODEL&quot;; cat /etc/demo/MODEL; echo&#x27;</pre></div><small>结果示例</small><samp class="sample">v1;v1</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>env.name</td><td>容器里的变量名。它可以和 ConfigMap 中的 key 不同，两者由 valueFrom 显式关联。</td></tr><tr><td>configMapKeyRef</td><td>从指定名字空间内的配置中选出一个键。必需的键不存在可能阻止容器启动。</td></tr><tr><td>volumes.configMap</td><td>将同一个对象作为卷来源。默认情况下键名会成为目录下的文件名。</td></tr><tr><td>readOnly</td><td>应用只负责读取。更新动作发生在配置源，不能靠改容器里的投射文件持久化。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>源对象改到 v2 后，两条读命令都会马上返回 v2 吗？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k patch cm compare --type merge -p &#x27;{&quot;data&quot;:{&quot;MODEL&quot;:&quot;v2&quot;}}&#x27;
+k get cm compare -o jsonpath=&#x27;{.data.MODEL}{&quot;\n&quot;}&#x27;
+k exec compare -- sh -c &#x27;echo &quot;$MODEL&quot;; cat /etc/demo/MODEL; echo&#x27;</pre></div><p>间隔一段时间再运行最后一行。</p><p>正常同步后环境仍为 v1，文件变成 v2。</p><p>这个实验没有修改进程内已缓存的业务值。</p><p>要保证业务切换，还得验证应用有没有重新读取。</p></details></section>
+<section id="part7"><h2>第七部分　速查与排障</h2><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get configmap settings -o yaml</td><td>直接读普通配置，确定键和值。</td></tr><tr><td>k describe deploy web</td><td>检查引用名称和 rollout 是否有旧组残留，避免读取敏感值。</td></tr><tr><td>k rollout status deploy/web --timeout=120s</td><td>检查新模板已完成发布，随后还需要应用级复测。</td></tr></tbody></table><table><thead><tr><th>观察位置</th><th>参考现象</th><th>下一步</th></tr></thead><tbody><tr><td>创建配置和演示凭据</td><td>configmap/settings created / secret/demo created</td><td>不要把真实密码加入命令历史，查看 Secret 时只看元数据与键名。</td></tr><tr><td>让两个来源进入模板</td><td>deployment.apps/web … updated / service/web exposed</td><td>set env 若报告重名，核对两个来源中是否有重复键。</td></tr><tr><td>验证初始进程</td><td>deployment &quot;web&quot; successfully rolled out / blue</td><td>若变量为空，查看 k describe deploy web 列出的引用和 Pod 事件，不打印 Secret 内容。</td></tr><tr><td>只更新源对象</td><td>configmap/settings patched / blue</td><td>若已是 green，查是不是有外部控制器或者刚发生 Pod 替换。</td></tr><tr><td>让新进程重新求值</td><td>deployment.apps/web restarted / green</td><td>仍旧为 blue 时检查是否选到其他对象，以及变量是否被显式值覆盖。</td></tr></tbody></table><p>带着“读到新文件就意味着业务已生效吗？”阅读 <a href="https://kubernetes.io/docs/concepts/configuration/configmap/">Kubernetes 官方主题文档</a>，再查 <a href="https://kubernetes.io/docs/concepts/configuration/secret/">Secret</a>。找出一个需要补充到自己解释里的前提。</p><p class="tip"><b>收尾提醒　</b>所有示例凭据都应为虚构值。删除练习空间前只保存不含真实内容的字段名和证明。</p></section>
+<section id="part8"><h2>第八部分　Day 6 课后测试</h2><p>先隐藏答案，逐题讲出理由。只猜中结果的题，隔天换个条件再做一次。</p><details><summary>Q1　为什么不要将真实 Secret 放进公开 Git 仓库？</summary><p>可逆编码无法隐藏内容，提交历史也可能继续保留旧值。</p></details><details><summary>Q2　读到新文件就意味着业务已生效吗？</summary><p>不一定，应用还要重新读取或支持热加载。</p></details><details><summary>Q3　要求所有请求严格使用同一版配置时需要考虑什么？</summary><p>使用版本化配置与明确发布切换策略。普通滚动更新存在混合版本时间窗。</p></details><details><summary>Q4　同一份配置要严格回滚，为什么只 undo Deployment 可能不够？</summary><p>如果模板仍引用同名 ConfigMap，读取的仍是最新值。用不可变的版本化配置名并保留旧对象，才能随模板切换。</p></details><details><summary>Q5　进程需要一个文件路径，可以直接把整个文件塞进环境变量吗？</summary><p>通常把对应键投射到卷，给容器挂载目录更自然。再核对权限、是否覆盖原目录、变更后的读取方式。</p></details><div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“Secret 一更新，所有进程就会自动换密钥。”为什么这句话危险？</b></p><p>某个训练服务在启动时从环境变量读取仓库凭据。源 Secret 已轮换，旧进程却还能尝试使用旧凭据，新启动的 Pod 用新值，故障只发生在部分请求中。</p><div class="call">把一次凭据轮换讲成三个时刻：源数据改变、容器看见新值、应用开始使用新值。说明为什么它们不一定重合。</div><details><summary>先讲一遍，再看参考回答</summary><p>先判断是环境变量、投射文件还是应用自己通过 API 读取。第一种通常需要重建容器；第二种要验证文件刷新和应用重载；第三种取决于自身缓存与重试策略。轮换期间还要考虑两套凭据的有效期重叠和旧副本退出顺序。用版本号或非敏感探针验证，别在日志里打印密钥。</p></details></div><a class="btn" href="lab.html#finish">写下证据与最终解释 →</a></section><p id="notice" class="tip"></p></main><footer><a href="../day05/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day07/tutorial.html">下一天 →</a></footer></body></html>

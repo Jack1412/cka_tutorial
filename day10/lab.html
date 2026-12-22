@@ -1,17 +1,20 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 批处理和多容器协作 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="10" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 10　/　WEEK 2　·　90 分钟　·　kind</div><h1>批处理和多容器协作</h1><p>每五分钟跑一次报表，上一次没结束怎么办？</p></div><h2>实验任务</h2><p>创建定时任务并暂停自动调度，手动触发一轮。再用 init 容器生成数据给主容器。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 批处理和多容器协作 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="10" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 10　/　WEEK 2　·　90 分钟　·　kind</div><h1>批处理和多容器协作</h1><p>每五分钟跑一次报表，上一次没结束怎么办？</p></div>
+<section><h2>实验任务</h2><p>创建定时任务并暂停自动调度，手动触发一轮。再用 init 容器生成数据给主容器。</p><p><strong>交付物</strong>　设计一份日报任务的执行时刻、并发策略、重试次数和去重键。</p><a href="tutorial.html#part3">回到教程查原理</a></section>
+<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
 export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
 kubectl --context kind-cka-lab get nodes
 kubectl --context kind-cka-lab create namespace d10 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
 k(){ kubectl --context kind-cka-lab -n d10 &quot;$@&quot;; }
 mkdir -p &quot;$HOME/.cka42/day10&quot;
 cd &quot;$HOME/.cka42/day10&quot;
-k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create cronjob report --image=busybox:1.36 --schedule=&#x27;*/5 * * * *&#x27; -- sh -c &#x27;date; echo done&#x27;
-k patch cronjob report --type merge -p &#x27;{&quot;spec&quot;:{&quot;concurrencyPolicy&quot;:&quot;Forbid&quot;,&quot;suspend&quot;:true}}&#x27;
-k create job trial --from=cronjob/report
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><label>先预测。你会观察哪个对象，什么结果会推翻你的判断？<textarea aria-label="先预测。你会观察哪个对象，什么结果会推翻你的判断？" data-save="plan" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<section><h2>开始操作</h2><h3 id="step1">实验一　写计划并暂停</h3><p>只演示调度规则，不等五分钟。创建与暂停之间若正逢触发时刻，先看是否已有额外 Job。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create cronjob report --image=busybox:1.36 --schedule=&#x27;*/5 * * * *&#x27; -- sh -c &#x27;date; echo done&#x27;
+k patch cronjob report --type merge -p &#x27;{&quot;spec&quot;:{&quot;concurrencyPolicy&quot;:&quot;Forbid&quot;,&quot;suspend&quot;:true}}&#x27;</pre></div><small>预期现象示例</small><samp class="sample">cronjob.batch/report created
+cronjob.batch/report patched</samp><p><b class="caution">如果与你的结果不一致</b>　表达式要加引号，避免星号被 Shell 展开。</p><h3 id="step2">实验二　从模板手工执行一次</h3><p>manual Job 独立创建，因此暂停 CronJob 也能主动测试模板。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create job trial --from=cronjob/report
 k wait --for=condition=complete job/trial --timeout=120s
-k logs job/trial
-k apply -f - &lt;&lt;&#x27;YAML&#x27;
+k logs job/trial</pre></div><small>预期现象示例</small><samp class="sample">job.batch/trial condition met
+日期与 done</samp><p><b class="caution">如果与你的结果不一致</b>　若没有完成，用 k get pods -l job-name=trial 查失败实例。</p><h3 id="step3">实验三　把准备结果交给主容器</h3><p>writer 和 reader 都挂载 data。writer 退出后，reader 才读取 result。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
 apiVersion: v1
 kind: Pod
 metadata: {name: handoff}
@@ -28,7 +31,33 @@ spec:
     image: busybox:1.36
     command: [cat, /data/result]
     volumeMounts: [{name: data, mountPath: /data}]
+YAML</pre></div><small>预期现象示例</small><samp class="sample">pod/handoff created</samp><p><b class="caution">如果与你的结果不一致</b>　若显示 Init:Error，先核实写入路径和权限。</p><h3 id="step4">实验四　读取指定容器输出</h3><p>reader 很快结束，若日志请求早于容器启动，查看状态后再执行 k logs handoff -c reader。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k logs -f handoff -c reader --pod-running-timeout=120s</pre></div><small>预期现象示例</small><samp class="sample">ready</samp><p><b class="caution">如果与你的结果不一致</b>　没有输出时对照 initContainerStatuses 与 containerStatuses，判断失败阶段。</p></section>
+<section><h2>加练　把完成时间和启动时间排成一条线</h2><p>先确认 handoff 已成功。查看写入者最后结束时间与读取者启动时间，然后对照 Job 的成功数。</p><details><summary>独立尝试后查看操作与原因</summary><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get pod handoff -o jsonpath=&#x27;{.status.initContainerStatuses[0].state.terminated.finishedAt}{&quot;\n&quot;}{.status.containerStatuses[0].state.terminated.startedAt}{&quot;\n&quot;}&#x27;
+k get job trial -o custom-columns=OK:.status.succeeded,FAILED:.status.failed
+k get cronjob report</pre></div><p>writer 完成不晚于 reader 启动，秒级精度可能显示相同时间。trial 可以成功而 report 仍是暂停状态。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>用真实失败看懂 Job 的重试预算</h3><p>一个每次都失败的脚本如果无限启动，会一直浪费资源。</p><p>现在让脚本主动退出 7，使用 Never 阻止容器在同一个 Pod 内反复重启，让 Job 控制器提供一次重试机会。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: batch/v1
+kind: Job
+metadata: {name: retry-once}
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: test
+        image: busybox:1.36
+        command: [sh, -c, &quot;echo bad-input; exit 7&quot;]
 YAML
-k logs -f handoff -c reader --pod-running-timeout=120s</pre></div><section><h2>验收与项目</h2><div class="call">trial 输出 done，reader 输出 ready。若显示 Init，请先读 writer 日志。</div><p>设计一份日报任务的执行时刻、并发策略、重试次数和去重键。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　暂停 CronJob 会中断已经启动的 Job 吗？</summary>不会，suspend 阻止后续调度，现有任务继续。</details><details><summary>02　失败几次后停止重试由什么控制？</summary>Job 的 backoffLimit 控制重试预算，activeDeadlineSeconds 还可以限制总运行时间。</details><details><summary>03　不可中断且不能重叠的报表选什么？</summary>优先 Forbid，另做漏跑监测和幂等补偿。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>每五分钟跑一次报表，上一次没结束怎么办？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day09/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day11/tutorial.html">下一天 →</a></footer></body></html>
+k wait --for=condition=failed job/retry-once --timeout=200s
+k get pods -l job-name=retry-once</pre></div><small>结果示例</small><samp class="sample">正常拉取镜像时出现失败的尝试，Job 最终 Failed</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>restartPolicy</td><td>Never 让失败实例结束，能清楚看到不同 Pod 的尝试。</td></tr><tr><td>backoffLimit</td><td>0 表示本例不再重试；1 表示首次失败后通常允许再试一次。</td></tr><tr><td>activeDeadlineSeconds</td><td>约束整个任务允许运行的时间，可能在重试预算耗尽前生效。</td></tr><tr><td>condition=failed</td><td>这里主动等待失败。等待命令成功表示故障被观测到，并非业务成功。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>怎样区分脚本反复失败与根本没拉到镜像？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k describe job retry-once
+k get pods -l job-name=retry-once -o custom-columns=NAME:.metadata.name,EXIT:.status.containerStatuses[0].state.terminated.exitCode
+k logs -l job-name=retry-once --prefix</pre></div><p>脚本真正运行时可以读到 bad-input 和退出码 7。</p><p>若是仓库错误，可能只有等待状态和拉取事件；超出期限时再检查 Job 最终的 reason。</p></details></section><section><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get cronjob report -o yaml</td><td>查看计划、暂停位、并发策略与最近调度时间。</td></tr><tr><td>k describe job trial</td><td>分辨成功次数、失败次数与下属 Pod。</td></tr><tr><td>k logs handoff -c writer</td><td>这个 writer 只写文件，日志可能为空。再查 reader 输出。</td></tr></tbody></table></section>
+<section id="finish"><h2>核对结果，提交今天的作品</h2><div class="call">trial 输出 done，reader 输出 ready。若显示 Init，请先读 writer 日志。</div><p>设计一份日报任务的执行时刻、并发策略、重试次数和去重键。</p><label>记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。<textarea aria-label="记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷测试</h2><details><summary>Q1　暂停 CronJob 会中断已经启动的 Job 吗？</summary><p>不会，suspend 阻止后续调度，现有任务继续。</p></details><details><summary>Q2　失败几次后停止重试由什么控制？</summary><p>Job 的 backoffLimit 控制重试预算，activeDeadlineSeconds 还可以限制总运行时间。</p></details><details><summary>Q3　不可中断且不能重叠的报表选什么？</summary><p>优先 Forbid，另做漏跑监测和幂等补偿。</p></details><details><summary>Q4　要完成 12 份独立切片，最多同时运行 3 份，应该设置什么？</summary><p>设置 completions=12、parallelism=3。切片对应关系还要用 Indexed 模式或应用自己的任务队列。</p></details><details><summary>Q5　在 Pod 中用 sleep 300 循环替代定时任务，重启时有什么差别？</summary><p>循环的时间基准可能漂移，过程重启会重置计时；CronJob 按计划建立独立的 Job 记录，也需要处理遗漏和重复。</p></details><label>我原来以为… 哪个观察让我改变了想法？<textarea aria-label="我原来以为… 哪个观察让我改变了想法？" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>每五分钟跑一次报表，上一次没结束怎么办？</p><p>请用今天的「三种并发策略」给一位新人解释。从你亲眼看到的结果讲起，补上一种结果会不同的情况。回看<a href="tutorial.html#part1">最初的预测</a>，把讲不清的地方改写一遍。</p>
+<div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“CronJob 设置 Forbid 就能保证报表只写一次。”为什么仍然要做幂等？</b></p><p>统计任务已经写入了一半结果，进程退出。下一次重试又从第一行开始读。即使没有两个 Pod 同时运行，重复写入也可能发生。</p><div class="call">从调度时刻、执行尝试、最终业务结果三层解释为什么它们的数量可以分别不同。</div><details><summary>先讲一遍，再看参考回答</summary><p>Forbid 关注同一个计划下存在未结束 Job 时怎么处理。Job 自己可能重试，手动执行也可能创建另一份任务。业务可以用报表日期和分片编号作为唯一键，先写临时结果，再通过原子替换或事务提交。是否成功要查最终交付物，而非只看退出码。</p></details></div><p class="tip"><b>收尾提醒　</b>保持 report 暂停或清理 d10，避免不需要的定时任务继续创建工作负载。</p><label>最终解释和明天要问自己的问题<textarea aria-label="最终解释和明天要问自己的问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成任务，用证据解释结果，并回答变式题。</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day09/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day11/tutorial.html">下一天 →</a></footer></body></html>

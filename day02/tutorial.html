@@ -1,7 +1,69 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pod 与 YAML 的结构 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="2" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 02　/　WEEK 1　·　75 分钟　·　kind</div><h1>Pod 与 YAML 的结构</h1><p>同一个 Pod 中的两个容器能否都监听 8080？</p></div><div class="bar"><b>今天要交付的作品</b><a href="lab.html">进入实验 →</a></div><p>把标签写回 pod.yaml，删除实验 Pod 后从文件复建并对比 UID。</p>
-<section><h2>01　先讲给一个新手听</h2><p>同一个 Pod 中的两个容器能否都监听 8080？ 用不超过三句话预测结果。先指出谁在做决定，再指出在哪里能看到证据。</p><label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>02　拆开机制</h2><p>Pod 是一起调度的最小单元，共享网络命名空间与 IP。容器有各自的镜像文件系统，只有显式挂载相同卷才共享相应目录。清单的 apiVersion 和 kind 选定资源类型，metadata 标识对象，spec 表达期望，status 由系统报告。</p><div class="call">把两个容器想成共用地址的两间办公室。它们能用 localhost 通信，但不会自动共享桌上的文件。两个进程同时绑定同一地址和端口通常会冲突。</div><h3>用一个反例检验解释</h3><p>dry-run=client 会创建对象吗？</p><details><summary>我已回答，核对推理</summary>不会，它在客户端生成对象，无法证明准入检查或镜像拉取能通过。</details></section>
-<section><small>案例推演</small><h3>拆开一行容器清单</h3><p>containers 是数组，每一项描述一个容器。spec.containers[0].image 取第一项镜像。status.containerStatuses[0].ready 则描述运行状态。Pod 的 READY 显示 1/2 时，进程可能都已启动，但仅一个通过就绪条件。</p><p><b>怎样确认是哪个容器没就绪？</b></p><details><summary>展开推演结果</summary>在 describe 输出中分别读各容器的 State、Ready、Restart Count 和探针事件，不能只看整个 Pod 的 phase。</details></section>
-<section><h2>03　找出解释里的空白</h2><p>先生成清单，再添加标签，最后把本地文件提交给 API。</p><label>哪一步还讲不清？我准备用什么现象验证？<textarea aria-label="哪一步还讲不清？我准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><a class="btn" href="lab.html">动手验证 →</a></p></section>
-<section><h2>04　带着问题阅读</h2><p>先查 <a href="https://kubernetes.io/docs/concepts/workloads/pods/">Kubernetes 官方主题文档</a>，再读 <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">Pod 生命周期</a>。只摘录能改变你第一版解释的条件。</p><p>一个有两个容器的 Pod 能跨两台机器分配吗？</p><details><summary>查看提示</summary>不能，调度绑定作用在整个 Pod 上。</details></section><p id="notice" class="tip"></p></main><footer><a href="../day01/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day03/tutorial.html">下一天 →</a></footer></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pod 与 YAML 的结构 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="2" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 02　/　WEEK 1　·　75 分钟　·　kind</div><h1>Pod 与 YAML 的结构</h1><p>同一个 Pod 中的两个容器能否都监听 8080？</p></div><div class="pill"><a href="#part1">01 今天要解决什么问题</a><a href="#part2">02 先看整体过程</a><a href="#part3">03 逐个拆开讲</a><a href="#part4">04 案例推演</a><a href="#part5">05 动手实验</a><a href="#part6">06 改变一个条件</a><a href="#part7">07 速查与排障</a><a href="#part8">08 课后测试</a></div>
+<section id="part1"><h2>第一部分　今天要解决什么问题？</h2><p>假设你已经把推理程序打成镜像。</p><p>启动时需要一份配置，旁边还有一个采集日志的进程。</p><p>以前你可能习惯先执行 docker run，再进入容器改文件。</p><p>换一台机器重新部署时，谁还记得当时改了什么？今天我们要把这份记忆写进一份可以重新提交的文件。</p>
+<h3>今日学习目标</h3><p>先生成清单，再添加标签，最后把本地文件提交给 API。</p><div class="call">把标签写回 pod.yaml，删除实验 Pod 后从文件复建并对比 UID。</div>
+<p>合上笔记，先回忆<a href="../day01/tutorial.html">第 1 天</a>的一个问题。你只提交了一份声明，为什么会有两个容器开始运行？</p><label>先不要查资料。你会怎样回答开头的问题？<textarea aria-label="先不要查资料。你会怎样回答开头的问题？" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section id="part2"><h2>第二部分　先看整体过程</h2><div class="route"><div>本地 pod.yaml</div><div>API Server 校验</div><div>Pod 对象</div><div>scheduler 绑定节点</div><div>kubelet 启动容器</div><div>status 回报 IP 和就绪状态</div></div><p>Pod 是一起调度的最小单元，共享网络命名空间与 IP。</p><p>容器有各自的镜像文件系统，只有显式挂载相同卷才共享相应目录。</p><p>清单的 apiVersion 和 kind 选定资源类型，metadata 标识对象，spec 表达期望，status 由系统报告。</p><div class="call">把两个容器想成共用地址的两间办公室。它们能用 localhost 通信，但不会自动共享桌上的文件。两个进程同时绑定同一地址和端口通常会冲突。</div></section>
+<section id="part3"><h2>第三部分　逐个拆开讲</h2><h3>3.1　一个 Pod 里面到底有什么？</h3><p>先想想两台分别运行 nginx 的虚拟机。</p><p>它们可以同时监听 80，因为各有自己的网络空间。</p><p>一个普通 Pod 中的两个容器共享 IP、端口空间和回环接口。</p><p>如果 nginx 已经占用 0.0.0.0:80，第二个进程再绑定同样的 TCP 地址通常会报 Address already in use。</p><p>让采集器访问 localhost:80 却很方便。</p><p>两者共用网络，并不代表一方写进 /tmp 的文件另一方也能读到。</p><p>需要共享文件时，要把同一卷分别挂进两个容器。</p><h3>3.2　为什么 YAML 里有那么多短横线？</h3><p>从 apiVersion 和 kind 开始读，它们决定服务器怎样解释这份数据。</p><p>metadata.name 填名字，metadata.labels 是一组键值；spec.containers 是列表，因此每个容器前有一个短横线。</p><p>name 和 image 在同一层，描述同一个容器。</p><p>把 image 写到 spec 下一层，缩进看起来也许很整齐，API 仍会拒绝。</p><p>用 explain 沿对象结构往下找，比凭记忆数空格可靠。</p><h3>3.3　文件、对象和进程为什么可能不一致？</h3><p>在编辑器里把镜像改了，磁盘文件会先变化。</p><p>只有提交成功，API 对象才可能变化；只有节点执行到位，新的进程才会出现。</p><p>反过来，用 label 命令修改线上对象不会自动回写本地文件。</p><p>想知道下次重建会得到什么，必须分别检查文件和现有对象。</p><p>独立 Pod 的很多规格字段不能原地修改，频繁发版时用 Deployment 管理模板更合适。</p><h3>把刚才的概念放在一起比较</h3><table><thead><tr><th>概念或字段</th><th>用来判断什么</th><th>具体怎么读</th></tr></thead><tbody><tr><td>apiVersion</td><td>决定解析规则</td><td>把 Pod 误写成 apps/v1 会找不到对应的资源类型。</td></tr><tr><td>metadata.name</td><td>同一空间内的名字</td><td>重建时可以复用；UID 由服务器发放，身份可能已变。</td></tr><tr><td>spec.containers[0]</td><td>列表的第一项</td><td>索引从 0 开始。多个容器时还要核对 name。</td></tr><tr><td>status.podIP</td><td>系统观察到的地址</td><td>启动初期为空不等于 YAML 丢了字段。</td></tr></tbody></table></section>
+<section id="part4"><h2>第四部分　拆开一行容器清单</h2><p>containers 是数组，每一项描述一个容器。</p><p>spec.containers[0].image 取第一项镜像。</p><p>status.containerStatuses[0].ready 则描述运行状态。</p><p>Pod 的 READY 显示 1/2 时，进程可能都已启动，但仅一个通过就绪条件。</p><samp class="sample">apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+spec:
+  containers:
+    - name: web
+      image: nginx:alpine</samp>
+<p><b>思考题　</b>怎样确认是哪个容器没就绪？</p><details><summary>讲完自己的推理，再看答案</summary>在 describe 输出中分别读各容器的 State、Ready、Restart Count 和探针事件，不能只看整个 Pod 的 phase。</details>
+<label>你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。<textarea aria-label="你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+
+<section id="part5"><h2>第五部分　动手实验</h2><p>先生成清单，再添加标签，最后把本地文件提交给 API。</p>
+<p><a href="lab.html">打开独立实验手册 →</a>　正文与手册使用同一组资源，选一处执行即可。手册可记录实际输出。</p>
+<p class="note">如果昨天使用的是原答里的 cka-day1，今天起请按照<a href="../index.html#setup">首页准备指南</a>创建 cka-lab。两个集群的配置不同。不要在另一个集群里执行以下实验。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d02 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d02 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day02&quot;
+cd &quot;$HOME/.cka42/day02&quot;
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><h3 id="step1">实验一　生成第一份 Pod 文件</h3><p>在空目录执行，先看右侧重定向把什么写入 pod.yaml。client 模式这一步不会部署应用。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k run web --image=nginx:alpine --dry-run=client -o yaml &gt; pod.yaml
+cat pod.yaml</pre></div><small>预期现象示例</small><samp class="sample">kind: Pod
+metadata.name → web</samp><h3 id="step2">实验二　学会查字段类型</h3><p>找到 containers 的类型以及 name、image、command 的定义，再对照文件里短横线的位置。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k explain pod.spec.containers</pre></div><small>预期现象示例</small><samp class="sample">FIELD: containers &lt;[]Container&gt;</samp><h3 id="step3">实验三　创建并在线上打标签</h3><p>观察两条命令分别操作什么。apply 读取文件；label 只给已经存在的 Pod 增加键值。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f pod.yaml
+k label pod web lesson=two</pre></div><small>预期现象示例</small><samp class="sample">pod/web created
+pod/web labeled</samp><h3 id="step4">实验四　读出期望值与实际值</h3><p>等到 Ready 再分别读取镜像和 IP。地址由网络插件分配，不需要与例子相同。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k wait --for=condition=Ready pod/web --timeout=120s
+k get pod web -o jsonpath=&#x27;{.spec.containers[0].image}{&quot;\n&quot;}{.status.podIP}{&quot;\n&quot;}&#x27;</pre></div><small>预期现象示例</small><samp class="sample">pod/web condition met
+nginx:alpine
+10.244.0.5</samp><div class="call"><b>验收</b>　能区分 spec 中的镜像和 status 中的 IP。看不到 IP 时检查调度和网络事件。</div></section>
+<section id="part6"><h2>第六部分　改变一个条件</h2><h3>谁会记住在线标签？</h3><p>先检查文件中是否有 lesson，再看集群当前对象。仅在本实验独立 Pod 上做删除和重建。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get pod web -L lesson -o wide
+k get pod web -o jsonpath=&#x27;{.metadata.uid}{&quot;\n&quot;}&#x27;
+grep lesson pod.yaml || echo &#x27;文件没有 lesson&#x27;
+k delete pod web
+k apply -f pod.yaml
+k get pod web -o custom-columns=UID:.metadata.uid,LESSON:.metadata.labels.lesson</pre></div><details><summary>先预测，再对照解释</summary><p>名字仍是 web，UID 改变，未写入文件的 lesson 标签消失。把 lesson: two 加到 metadata.labels 下重新 apply，再验证持久化的版本。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>一份清单，怎样读出两个容器之间的关系？</h3><p>你想让推理容器提供 HTTP 接口，再让同伴容器定期请求这个接口。</p><p>下面只启动一个 Pod。</p><p>试着先在纸上圈出每个短横线属于哪一层，再回答需要几个 Pod IP、几个镜像和几个调度决策。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pair
+  labels:
+    app: pair
+spec:
+  containers:
+  - name: server
+    image: nginx:alpine
+    ports:
+    - containerPort: 80
+  - name: helper
+    image: busybox:1.36
+    command: [&quot;sleep&quot;, &quot;3600&quot;]
+YAML
+k wait --for=condition=Ready pod/pair --timeout=150s
+k get pod pair -o wide
+k exec pair -c helper -- wget -qO- http://127.0.0.1/
+k logs pair -c server --tail=5</pre></div><small>结果示例</small><samp class="sample">pair    2/2   Running   0   …   10.244.0.9;helper 收到 Welcome to nginx!；server 记录 GET /</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>metadata.labels</td><td>这里的 app=pair 贴在 Pod 上。可以用 k get pods -l app=pair 找到它，两项容器不会在 Pod 列表中拆成两行。</td></tr><tr><td>spec.containers</td><td>两个横线代表两个同级元素。ports 下面还有一个横线，那是 server 的端口列表，不能误认为第三个容器。</td></tr><tr><td>containerPort</td><td>描述预期端口，真正打开套接字的是 nginx。删掉该声明并不等于关闭进程的端口。</td></tr><tr><td>-c helper</td><td>让 wget 在同伴容器运行。它通过 localhost 找到 server，日志却应该去 server 中读。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>同一个 Pod，是否意味着写入 helper 的 /tmp 文件也能从 server 读到？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k exec pair -c helper -- sh -c &#x27;echo from-helper &gt;/tmp/who&#x27;
+k exec pair -c server -- cat /tmp/who
+k get pod pair -o jsonpath=&#x27;{.spec.nodeName}{&quot;\n&quot;}{.status.podIP}{&quot;\n&quot;}&#x27;</pre></div><p>第二条预期找不到文件。</p><p>两个容器共享一个网络地址，却各自持有独立的可写文件系统。</p><p>要传文件，需要为两者显式挂载同一个卷。</p><p>这个反例比背“Pod 是最小调度单元”多回答了一个关键问题，究竟共享了什么。</p></details></section>
+<section id="part7"><h2>第七部分　速查与排障</h2><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get pod web -o yaml</td><td>把 metadata、spec、status 分别划出来，只将实际需要的声明写入新模板。</td></tr><tr><td>k explain pod.spec.containers.image</td><td>沿字段结构查镜像字段含义。explain 不需要写数组索引。</td></tr><tr><td>k get pods -L lesson</td><td>确认在 API 上实际生效的标签，避免只读本地文件。</td></tr></tbody></table><table><thead><tr><th>观察位置</th><th>参考现象</th><th>下一步</th></tr></thead><tbody><tr><td>生成第一份 Pod 文件</td><td>kind: Pod / metadata.name → web</td><td>若文件为空，先看终端报错，重定向可能已经截断旧文件。</td></tr><tr><td>学会查字段类型</td><td>FIELD: containers &lt;[]Container&gt;</td><td>若无法查询 OpenAPI，先验证 cluster-info，不要把网络错误当成字段不存在。</td></tr><tr><td>创建并在线上打标签</td><td>pod/web created / pod/web labeled</td><td>出现 AlreadyExists 时先确认 d02 中的同名资源归属。</td></tr><tr><td>读出期望值与实际值</td><td>pod/web condition met / nginx:alpine / 10.244.0.5</td><td>超时先查 k describe pod web 的 Events，区分没选节点、拉取失败和网络问题。</td></tr></tbody></table><p>带着“一个有两个容器的 Pod 能跨两台机器分配吗？”阅读 <a href="https://kubernetes.io/docs/concepts/workloads/pods/">Kubernetes 官方主题文档</a>，再查 <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">Pod 生命周期</a>。找出一个需要补充到自己解释里的前提。</p><p class="tip"><b>收尾提醒　</b>收尾时可删除自己创建的 pair 与 web，并保留本地 pod.yaml，第二天不依赖它们。</p></section>
+<section id="part8"><h2>第八部分　Day 2 课后测试</h2><p>先隐藏答案，逐题讲出理由。只猜中结果的题，隔天换个条件再做一次。</p><details><summary>Q1　dry-run=client 会创建对象吗？</summary><p>不会，它在客户端生成对象，无法证明准入检查或镜像拉取能通过。</p></details><details><summary>Q2　一个有两个容器的 Pod 能跨两台机器分配吗？</summary><p>不能，调度绑定作用在整个 Pod 上。</p></details><details><summary>Q3　怎样确认是哪个容器没就绪？</summary><p>在 describe 输出中分别读各容器的 State、Ready、Restart Count 和探针事件，不能只看整个 Pod 的 phase。</p></details><details><summary>Q4　已知一个进程只能在另一进程所在主机读取共享目录，是否应该直接把它们拆成两个 Pod？</summary><p>先确认耦合条件。若必须同节点、共同创建和销毁，可放到同一个 Pod 并挂同一卷。若只需网络通信且要独立扩缩容，可考虑两个工作负载。</p></details><details><summary>Q5　为什么把 kubectl get pod -o yaml 的结果直接当新建模板会引入麻烦？</summary><p>其中含 UID、resourceVersion、节点绑定和状态等服务端信息。保留需要的元数据和期望规格，用干净的骨架重新声明。</p></details><div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“只要文件改了，集群就会自己同步。”这句话少了什么前提？</b></p><p>同事在电脑上把 pod.yaml 的标签加上 owner=ai，隔天发现 get pod 仍然没有 owner。他不确定是 kubelet 卡住了，还是标签被网络插件覆盖了。</p><div class="call">请用“纸上的菜谱、厨房收到的订单、真正端出来的菜”分别解释文件、对象与运行状态。再补充哪里不完全一样：集群还会持续观察和重试。</div><details><summary>先讲一遍，再看参考回答</summary><p>先找到两份独立的信息。cat pod.yaml 读的是你电脑里的文件，kubectl get pod web -o yaml 读的是 API 当下保存的对象。只保存文件不会产生 API 请求；本课程也没有自动盯着目录同步的程序。先比较 metadata.labels，再决定是否执行 apply。若变动涉及不可原地修改的规格，还要选择合适的更新方式。</p></details></div><a class="btn" href="lab.html#finish">写下证据与最终解释 →</a></section><p id="notice" class="tip"></p></main><footer><a href="../day01/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day03/tutorial.html">下一天 →</a></footer></body></html>

@@ -1,13 +1,15 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · DaemonSet 与 StatefulSet · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="9" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 09　/　WEEK 2　·　75 分钟　·　kind</div><h1>DaemonSet 与 StatefulSet</h1><p>采集节点日志和部署有稳定身份的数据库该怎样选？</p></div><h2>实验任务</h2><p>观察系统 DaemonSet，再创建两个有序副本。删除序号 0 并对比名字和 UID。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · DaemonSet 与 StatefulSet · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="9" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 09　/　WEEK 2　·　75 分钟　·　kind</div><h1>DaemonSet 与 StatefulSet</h1><p>采集节点日志和部署有稳定身份的数据库该怎样选？</p></div>
+<section><h2>实验任务</h2><p>观察系统 DaemonSet，再创建两个有序副本。删除序号 0 并对比名字和 UID。</p><p><strong>交付物</strong>　给日志采集、无状态网页和有序服务各选一个控制器并解释。</p><a href="tutorial.html#part3">回到教程查原理</a></section>
+<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
 export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
 kubectl --context kind-cka-lab get nodes
 kubectl --context kind-cka-lab create namespace d09 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
 k(){ kubectl --context kind-cka-lab -n d09 &quot;$@&quot;; }
 mkdir -p &quot;$HOME/.cka42/day09&quot;
 cd &quot;$HOME/.cka42/day09&quot;
-k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab -n kube-system get ds -o wide
-k apply -f - &lt;&lt;&#x27;YAML&#x27;
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><label>先预测。你会观察哪个对象，什么结果会推翻你的判断？<textarea aria-label="先预测。你会观察哪个对象，什么结果会推翻你的判断？" data-save="plan" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<section><h2>开始操作</h2><h3 id="step1">实验一　查真实的节点级应用</h3><p>寻找 kube-proxy 等 DaemonSet，对比 DESIRED、CURRENT 与 READY。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab -n kube-system get ds -o wide</pre></div><small>预期现象示例</small><samp class="sample">kube-proxy  1  1  1</samp><p><b class="caution">如果与你的结果不一致</b>　单节点上只能看出一份，不能据此断言所有控制器行为相同。</p><h3 id="step2">实验二　同时提交服务与工作负载</h3><p>三个短横线分隔两个对象。上下两份清单通过 peer、app=db 与模板标签对应。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
 apiVersion: v1
 kind: Service
 metadata: {name: peer}
@@ -24,10 +26,43 @@ spec:
     metadata: {labels: {app: db}}
     spec:
       containers: [{name: web, image: &#x27;nginx:alpine&#x27;}]
+YAML</pre></div><small>预期现象示例</small><samp class="sample">service/peer created
+statefulset.apps/db created</samp><p><b class="caution">如果与你的结果不一致</b>　若选择器与模板不符，先看服务端的 matchLabels 错误。</p><h3 id="step3">实验三　记录原身份</h3><p>默认顺序下要等前一个就绪。记下两个 UID，随后只删除 db-0。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k rollout status sts/db --timeout=180s
+k get pods -o custom-columns=NAME:.metadata.name,UID:.metadata.uid</pre></div><small>预期现象示例</small><samp class="sample">db-0  UID甲
+db-1  UID乙</samp><p><b class="caution">如果与你的结果不一致</b>　db-1 未创建时先 k describe pod db-0。</p><h3 id="step4">实验四　检查替换后的编号</h3><p>如只看到一行，稍候再取一次。比较名字和 UID 两列。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k delete pod db-0
+k get pods -o custom-columns=NAME:.metadata.name,UID:.metadata.uid</pre></div><small>预期现象示例</small><samp class="sample">db-0  UID丙
+db-1  UID乙</samp><p><b class="caution">如果与你的结果不一致</b>　在新实例出现前遇到 NotFound 是过渡状态，查看 k get sts db。</p></section>
+<section><h2>加练　从成员名查到实例地址</h2><p>在同一命名空间查整个服务与单一成员，再对照 Pod IP。</p><details><summary>独立尝试后查看操作与原因</summary><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k rollout status sts/db --timeout=180s
+k get pods -o wide
+k run dns --image=busybox:1.36 --restart=Never -- sh -c &#x27;nslookup peer.d09.svc.cluster.local; nslookup db-0.peer.d09.svc.cluster.local&#x27;
+k logs -f dns --pod-running-timeout=120s</pre></div><p>正常时 peer 可列出多个就绪地址，db-0.peer 对应特定序号。刚重建后 DNS 负缓存可能短暂影响查询。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>亲手给每个合格节点放一个采集器</h3><p>先看现有 DaemonSet 只是读状态。</p><p>下面创建自己的 agent，用虚构的标签限定节点范围。</p><p>课程单节点开始时不应该有 cka.example/agent 这个键。</p><p>若已有该键，跳过这组实验，避免改动别人的设置。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get nodes -L cka.example/agent
+k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: agent}
+spec:
+  selector: {matchLabels: {app: agent}}
+  template:
+    metadata: {labels: {app: agent}}
+    spec:
+      nodeSelector: {cka.example/agent: &quot;yes&quot;}
+      containers:
+      - name: log
+        image: busybox:1.36
+        command: [sh, -c, &quot;hostname; sleep 3600&quot;]
 YAML
-k rollout status sts/db --timeout=180s
-k get pods -o custom-columns=NAME:.metadata.name,UID:.metadata.uid
-k delete pod db-0
-k get pods -o custom-columns=NAME:.metadata.name,UID:.metadata.uid</pre></div><section><h2>验收与项目</h2><div class="call">仍然有 db-0 和 db-1，重建的 db-0 UID 改变。若第二个没有创建，先检查第一个是否 Ready。</div><p>给日志采集、无状态网页和有序服务各选一个控制器并解释。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　增加一个节点会自动给这个 StatefulSet 多一个副本吗？</summary>不会，它按 replicas 决定数量。DaemonSet 则会评估新增节点是否符合条件。</details><details><summary>02　db-0 在同一个名字空间内的稳定服务域名是什么？</summary>就绪后可通过 db-0.peer 访问，完整域名还包含命名空间和集群域。</details><details><summary>03　没有 volumeClaimTemplates 能推断数据持久吗？</summary>不能，必须核对实际挂载来源和使用的后端。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>采集节点日志和部署有稳定身份的数据库该怎样选？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day08/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day10/tutorial.html">下一天 →</a></footer></body></html>
+k get ds agent</pre></div><small>结果示例</small><samp class="sample">没有符合条件的节点时，期望数量为 0</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>spec.selector</td><td>识别受这个 DaemonSet 管理的 Pod，必须和模板标签匹配。</td></tr><tr><td>nodeSelector</td><td>决定哪些机器有资格运行这个 Pod。它和上一行选择的对象不同。</td></tr><tr><td>DESIRED</td><td>应覆盖的节点数量，来源于节点条件，没有由用户填写的 replicas。</td></tr><tr><td>READY</td><td>确认节点上的实例可以工作，要与期望数量一起看。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>不更新 DaemonSet，只改变一台机器的标签会怎样？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>node=$(k get nodes -o jsonpath=&#x27;{.items[0].metadata.name}&#x27;)
+k label node &quot;$node&quot; cka.example/agent=yes
+k rollout status ds/agent --timeout=150s
+k get ds agent
+k get pods -l app=agent -o wide
+k label node &quot;$node&quot; cka.example/agent-
+k get ds agent</pre></div><p>从 0 到 1，再逐渐回到 0。</p><p>最后重新 get 确认。</p><p>这里是 DaemonSet 控制器根据节点集合主动协调，和普通已绑定 Pod 的调度期亲和性行为要分开理解。</p></details></section><section><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get sts db -o yaml</td><td>查 serviceName、replicas 与 volumeClaimTemplates。</td></tr><tr><td>k get svc peer -o yaml</td><td>区分无头服务和普通虚拟地址。</td></tr><tr><td>k get ds agent -o wide</td><td>核对合格节点数量，需已经运行采集器实验。</td></tr></tbody></table></section>
+<section id="finish"><h2>核对结果，提交今天的作品</h2><div class="call">仍然有 db-0 和 db-1，重建的 db-0 UID 改变。若第二个没有创建，先检查第一个是否 Ready。</div><p>给日志采集、无状态网页和有序服务各选一个控制器并解释。</p><label>记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。<textarea aria-label="记录实际输出、对象身份和偏差。不要保存令牌、私钥或凭据。" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷测试</h2><details><summary>Q1　增加一个节点会自动给这个 StatefulSet 多一个副本吗？</summary><p>不会，它按 replicas 决定数量。DaemonSet 则会评估新增节点是否符合条件。</p></details><details><summary>Q2　db-0 在同一个名字空间内的稳定服务域名是什么？</summary><p>就绪后可通过 db-0.peer 访问，完整域名还包含命名空间和集群域。</p></details><details><summary>Q3　没有 volumeClaimTemplates 能推断数据持久吗？</summary><p>不能，必须核对实际挂载来源和使用的后端。</p></details><details><summary>Q4　扩容集群后新节点缺采集器，先查什么？</summary><p>查看 DaemonSet 的 nodeSelector、亲和性、容忍与新增节点标签，再看该节点是否已有待调度的副本。</p></details><details><summary>Q5　StatefulSet 可以直接当作数据库备份吗？</summary><p>不可以。稳定身份与存储编排无法替代数据复制、备份和实际恢复验证。</p></details><label>我原来以为… 哪个观察让我改变了想法？<textarea aria-label="我原来以为… 哪个观察让我改变了想法？" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>采集节点日志和部署有稳定身份的数据库该怎样选？</p><p>请用今天的「稳定身份的边界」给一位新人解释。从你亲眼看到的结果讲起，补上一种结果会不同的情况。回看<a href="tutorial.html#part1">最初的预测</a>，把讲不清的地方改写一遍。</p>
+<div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“数据库有固定名字，删了 Pod 就不会丢数据。”这能推出吗？</b></p><p>db-0 重建后的名字没变，DNS 仍可解析，同事于是认为上一次写入容器工作目录的索引一定还在。</p><div class="call">用房间编号、住户身份和独立储物柜分别讲清 Pod 名字、UID 与数据，再说说谁负责实际备份。</div><details><summary>先讲一遍，再看参考回答</summary><p>固定名字解决成员发现。是否还能读取数据取决于目录是否挂载了持久卷、替补是否使用原声明、底层存储能否再次挂载。即便能重新挂载，也要确认应用在崩溃前完成了持久写入和一致性恢复。本课故意没有给这个 StatefulSet 配持久卷。</p></details></div><p class="tip"><b>收尾提醒　</b>确认临时 cka.example/agent 标签已撤销，不让后续节点练习受到影响。</p><label>最终解释和明天要问自己的问题<textarea aria-label="最终解释和明天要问自己的问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成任务，用证据解释结果，并回答变式题。</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day08/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day10/tutorial.html">下一天 →</a></footer></body></html>

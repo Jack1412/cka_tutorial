@@ -1,0 +1,16 @@
+.lesson{max-width:920px;line-height:1.95;overflow-wrap:anywhere}
+.lesson h3{margin:25px 0 10px;font-size:21px}.lesson h2{margin-top:28px}.lesson h4{margin:18px 0 6px}.lesson [id]{scroll-margin-top:12px}
+.lesson .hero p{font-size:18px}.lesson .hero{padding:clamp(24px,4vw,44px)}
+.lesson code{font:.93em/1.6 ui-monospace,monospace;background:#edf3ed;padding:2px 5px;border-radius:4px}
+.lesson table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.7;margin:18px 0}
+td,th{padding:11px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:#e8f2ea}td:first-child{font-weight:650;color:#155347;min-width:96px}
+.sample{display:block;white-space:pre;overflow:auto;font:14px/1.75 ui-monospace,monospace;border:1px solid var(--line);border-radius:10px;padding:14px;background:#f3f6f3;margin:10px 0}
+.route{border-left:3px solid #158763;padding:5px 18px;margin:18px 0;background:#f3f8f0}
+.route div{font-weight:600;padding:3px 0}.route div+div:before{content:'↓';display:block;color:#137358;font-weight:500}
+.lesson .pill a{border:1px solid var(--line);font-size:14px}.lesson summary{line-height:1.65}
+.lesson .terminal{max-width:100%}.lesson .call{border-radius:0 10px 10px 0}
+.lesson details section{padding:8px 0;border:none}.lesson .caution{color:#924f12}
+.lesson .terminal pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85}
+.lesson .terminal .row{gap:6px}.lesson .timer{z-index:10}
+@media(max-width:620px){td,th{font-size:13px;padding:8px 5px}td:first-child{min-width:55px}.lesson table{table-layout:fixed}.lesson h2{font-size:22px}.lesson h3{font-size:18px}.lesson .terminal pre{padding:12px;font-size:13px}.lesson details{padding:14px}.lesson .hero p{font-size:16px}.lesson .bar{padding:10px}.timer button{padding:7px 9px}}

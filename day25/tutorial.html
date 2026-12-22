@@ -1,7 +1,79 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ingress 与 Gateway API · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="25" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 25　/　WEEK 4　·　150 分钟　·　kind</div><h1>Ingress 与 Gateway API</h1><p>HTTPRoute 已创建，为什么访问域名仍没有响应？</p></div><div class="bar"><b>今天要交付的作品</b><a href="lab.html">进入实验 →</a></div><p>交付两条请求路径，注明 Host、监听器、业务 Service 和后端 Pod。</p>
-<section><h2>01　先讲给一个新手听</h2><p>间隔回忆 · 不翻笔记，先讲清<a href="../day18/tutorial.html">第 18 天「安全升级与节点维护」</a>的一个关键机制。</p><p>HTTPRoute 已创建，为什么访问域名仍没有响应？ 用不超过三句话预测结果。先指出谁在做决定，再指出在哪里能看到证据。</p><label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>02　拆开机制</h2><p>Ingress 依赖 IngressClass 和控制器。GatewayClass 选择实现，Gateway 建立监听器，HTTPRoute 通过 parentRefs 接入，通过 backendRefs 指向 Service 的 port。Accepted、ResolvedRefs、Programmed 分别解释接纳、引用和数据面配置。</p><div class="call">把 Gateway 看成入口大厅，Route 是按域名和路径指路的牌子。只登记牌子没有值班人员，流量不会自动进入。本课用 Traefik 同时处理两种入口。</div><h3>用一个反例检验解释</h3><p>为什么监听器为 8000 而转发到 Service 的 80？</p><details><summary>我已回答，核对推理</summary>Traefik 的 web 容器入口默认 8000，由其 Service 的 80 映射；业务 Service 又是另一跳。</details></section>
-<section><small>案例推演</small><h3>两次路由匹配</h3><p>请求 Host=new.test 到 Gateway，路由绑定 front，后端指向 web:80。若 Host 错，可能从入口得到 404；若引用了不存在的 Service，先查 ResolvedRefs，具体 HTTP 错误取决于实现。</p><p><b>引用 Service 时写 targetPort 还是 port？</b></p><details><summary>展开推演结果</summary>backendRefs.port 选择 Service 的 port，即使容器监听另一端口。</details></section>
-<section><h2>03　找出解释里的空白</h2><p>需要 Helm。专用 kind 上安装 Gateway API 标准 CRD 和 Traefik。使用不同 Host 创建两条路线。最后一行保持运行，在新终端按验收栏验证。</p><label>哪一步还讲不清？我准备用什么现象验证？<textarea aria-label="哪一步还讲不清？我准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><a class="btn" href="lab.html">动手验证 →</a></p></section>
-<section><h2>04　带着问题阅读</h2><p>先查 <a href="https://kubernetes.io/docs/concepts/services-networking/gateway/">Kubernetes 官方主题文档</a>，再读 <a href="https://gateway-api.sigs.k8s.io/guides/getting-started/">Gateway API 指南</a>。只摘录能改变你第一版解释的条件。</p><p>跨命名空间引用后端还需检查什么？</p><details><summary>查看提示</summary>目标命名空间的 ReferenceGrant 是否允许该引用，另核对监听器允许的路由范围。</details></section><p id="notice" class="tip"></p></main><footer><a href="../day24/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day26/tutorial.html">下一天 →</a></footer></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ingress 与 Gateway API · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="../assets/course.css"></head>
+<body data-day="25" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 25　/　WEEK 4　·　150 分钟　·　kind</div><h1>Ingress 与 Gateway API</h1><p>HTTPRoute 已创建，为什么访问域名仍没有响应？</p></div><div class="pill"><a href="#part1">01 今天要解决什么问题</a><a href="#part2">02 先看整体过程</a><a href="#part3">03 逐个拆开讲</a><a href="#part4">04 案例推演</a><a href="#part5">05 动手实验</a><a href="#part6">06 改变一个条件</a><a href="#part7">07 速查与排障</a><a href="#part8">08 课后测试</a></div>
+<section id="part1"><h2>第一部分　今天要解决什么问题？</h2><p>假设你正在把 old.test 从 Ingress 迁移到 Gateway API。</p><p>业务要求两条域名在过渡期都能访问同一个 nginx，不想重复部署后端。</p><p>新路由和旧入口的资源都能 get 到，浏览器为什么还可能收到 404？今天沿着一次 HTTP Host 匹配走完整条链路。</p>
+<h3>今日学习目标</h3><p>需要 Helm。专用 kind 上安装 Gateway API 标准 CRD 和 Traefik。使用不同 Host 创建两条路线。最后一行保持运行，在新终端按验收栏验证。</p><div class="call">交付两条请求路径，注明 Host、监听器、业务 Service 和后端 Pod。</div>
+<p>合上笔记，先回忆<a href="../day18/tutorial.html">第 18 天</a>的一个问题。只升级 kubectl，集群版本会变化吗？</p><label>先不要查资料。你会怎样回答开头的问题？<textarea aria-label="先不要查资料。你会怎样回答开头的问题？" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section id="part2"><h2>第二部分　先看整体过程</h2><div class="route"><div>客户请求携带 Host</div><div>Traefik 的 web 监听器</div><div>匹配 Ingress 或 HTTPRoute</div><div>找到业务 Service 及其端点</div><div>后端 nginx</div></div><p>Ingress 依赖 IngressClass 和控制器。</p><p>GatewayClass 选择实现，Gateway 建立监听器，HTTPRoute 通过 parentRefs 接入，通过 backendRefs 指向 Service 的 port。</p><p>Accepted、ResolvedRefs、Programmed 分别解释接纳、引用和数据面配置。</p><div class="call">把 Gateway 看成入口大厅，Route 是按域名和路径指路的牌子。只登记牌子没有值班人员，流量不会自动进入。本课用 Traefik 同时处理两种入口。</div></section>
+<section id="part3"><h2>第三部分　逐个拆开讲</h2><h3>3.1　为什么一个 Ingress 对象自己接不了流量？</h3><p>Ingress 声明主机、路径和后端。</p><p>IngressClass 指向控制器实现，真正接收和处理流量的是它配置的数据面。</p><p>没有控制器时 YAML 依然可以保存。</p><p>在本课中由同一套 Traefik 同时处理两种 API，避免引入两个不同代理导致的额外变量。</p><h3>3.2　把 Gateway API 的角色分给三个人</h3><p>平台管理员先提供 GatewayClass，controllerName 标识哪种实现来管理它。</p><p>网络管理员创建 Gateway，确定监听协议、端口和允许绑定的路由。</p><p>应用团队在 HTTPRoute 中用 parentRefs 选择入口，hostnames 限定域名，backendRefs 指向服务。</p><p>资源在不同名字空间时还要分清“允许这张路由挂上来”和“允许引用另一个空间的服务”两种授权。</p><h3>3.3　为什么同一条请求会出现四个端口？</h3><p>本地 curl 访问 18080，kubectl 把它转给入口 Service 的 80，实际 Traefik 的 web 监听端口是 8000。</p><p>代理读到 new.test 后选择业务 web 服务的 80，最终到达应用进程。</p><p>两处 80 属于不同的 Service。</p><p>验证时保留相同的本地地址，只改变 Host 头，不需要先修改系统 hosts 文件。</p><h3>把刚才的概念放在一起比较</h3><table><thead><tr><th>概念或字段</th><th>用来判断什么</th><th>具体怎么读</th></tr></thead><tbody><tr><td>Accepted</td><td>控制器或父对象是否接受</td><td>查看 conditions 所在对象和具体 reason。</td></tr><tr><td>ResolvedRefs</td><td>引用能否解析</td><td>看 Service 名、端口和跨空间许可。</td></tr><tr><td>Programmed</td><td>配置是否下发</td><td>结合对应实现和监听器状态判断。</td></tr><tr><td>Host</td><td>实际 HTTP 路由条件</td><td>URL 中的 IP 与请求主机头不是一回事。</td></tr></tbody></table></section>
+<section id="part4"><h2>第四部分　两次路由匹配</h2><p>请求 Host=new.test 到 Gateway，路由绑定 front，后端指向 web:80。</p><p>若 Host 错，可能从入口得到 404；若引用了不存在的 Service，先查 ResolvedRefs，具体 HTTP 错误取决于实现。</p><samp class="sample">127.0.0.1:18080 → edge-traefik:80 → web 入口 :8000
+  Host: old.test → Ingress/old  ─┐
+  Host: new.test → HTTPRoute/site ┴→ Service/web:80</samp>
+<p><b>思考题　</b>引用 Service 时写 targetPort 还是 port？</p><details><summary>讲完自己的推理，再看答案</summary>backendRefs.port 选择 Service 的 port，即使容器监听另一端口。</details>
+<label>你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。<textarea aria-label="你在哪一步需要借助术语才能解释？换一个具体例子再讲一次。" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+
+<section id="part5"><h2>第五部分　动手实验</h2><p>需要 Helm。专用 kind 上安装 Gateway API 标准 CRD 和 Traefik。使用不同 Host 创建两条路线。最后一行保持运行，在新终端按验收栏验证。</p>
+<p><a href="lab.html">打开独立实验手册 →</a>　正文与手册使用同一组资源，选一处执行即可。手册可记录实际输出。</p>
+<p class="note">本课安装集群级扩展，仅用于专属实验集群。先核对来源和版本，不能在共享集群执行。先按首页安装 Helm。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。若已设置 k 别名，先在本次终端单独执行 <code>unalias k</code>，再定义下方函数。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d25 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d25 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day25&quot;
+cd &quot;$HOME/.cka42/day25&quot;
+k get pods</pre></div></details><p class="tip">示例用于对照，实际名称、地址、时间和版本可能不同。分块操作，含等待或预期失败的命令逐行执行。</p><h3 id="step1">实验一　安装标准资源类型</h3><p>只在专用 kind 执行。先检查 k get gatewayclass 和 k get ingressclass，若已在用同名资源应停止。未安装 CRD 时前者可能无法识别。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml</pre></div><small>预期现象示例</small><samp class="sample">gatewayclasses、gateways、httproutes 等 CRD 创建</samp><h3 id="step2">实验二　安装同时认识两种入口的控制器</h3><p>Helm 绑定到 kind-cka-lab，固定 Chart 版本。关闭自动创建 Gateway 和 GatewayClass，手工声明关联。此时尚未创建自己的 GatewayClass。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>helm repo add cka-traefik https://traefik.github.io/charts
+helm repo update cka-traefik
+helm upgrade --install edge cka-traefik/traefik --version 43.3.1 -n d25 --kube-context kind-cka-lab --set providers.kubernetesGateway.enabled=true --set gateway.enabled=false --set gatewayClass.enabled=false --set ingressClass.name=traefik --set service.spec.type=ClusterIP --wait
+k get gatewayclass,ingressclass</pre></div><small>预期现象示例</small><samp class="sample">STATUS: deployed
+IngressClass traefik</samp><h3 id="step3">实验三　先验证旧入口的依赖</h3><p>准备 nginx 和固定后端 Service。Ingress 规则中的通配路径匹配根路径，显式指定刚才的入口类。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deploy web --image=nginx:alpine
+k expose deploy web --port=80
+k rollout status deploy/web --timeout=150s
+k create ingress old --class=traefik --rule=&#x27;old.test/*=web:80&#x27;</pre></div><small>预期现象示例</small><samp class="sample">deployment &quot;web&quot; successfully rolled out
+ingress.networking.k8s.io/old created</samp><h3 id="step4">实验四　提交三个新对象</h3><p>第一份是集群级 GatewayClass，另两份属于 d25。顺着 gatewayClassName、parentRefs、backendRefs 逐个比对名字。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: traefik}
+spec: {controllerName: traefik.io/gateway-controller}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: front}
+spec:
+  gatewayClassName: traefik
+  listeners: [{name: web, protocol: HTTP, port: 8000}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: site}
+spec:
+  parentRefs: [{name: front}]
+  hostnames: [new.test]
+  rules:
+  - backendRefs: [{name: web, port: 80}]
+YAML</pre></div><small>预期现象示例</small><samp class="sample">gatewayclass…/traefik created
+gateway…/front created
+httproute…/site created</samp><h3 id="step5">实验五　从后端引用往上读状态</h3><p>在 Route 的 parents 下查看 Accepted 和 ResolvedRefs，再看 Gateway 的监听器和已附着路由数。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k describe httproute site
+k get gateway front -o yaml</pre></div><small>预期现象示例</small><samp class="sample">Accepted=True，ResolvedRefs=True</samp><h3 id="step6">实验六　建立一个本机测试入口</h3><p>保持这个终端开启。第二个窗口执行加练里的三次 curl。结束后在当前窗口按 Ctrl+C。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k port-forward svc/edge-traefik 18080:80</pre></div><small>预期现象示例</small><samp class="sample">Forwarding from 127.0.0.1:18080</samp><div class="call"><b>验收</b>　新终端分别执行 curl -H 'Host: new.test' http://127.0.0.1:18080 和 curl -H 'Host: old.test' http://127.0.0.1:18080。两次均应返回网页。若类名不同按实际输出替换，核对 web entryPoint 端口和条件。Ctrl+C 结束。</div></section>
+<section id="part6"><h2>第六部分　改变一个条件</h2><h3>只换 Host，可以证明路由真的按域名匹配吗？</h3><p>保持转发，另开普通终端。第三次故意使用没有路由的域名，作为阴性对照。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>curl -i -H &#x27;Host: old.test&#x27; http://127.0.0.1:18080/
+curl -i -H &#x27;Host: new.test&#x27; http://127.0.0.1:18080/
+curl -i -H &#x27;Host: absent.test&#x27; http://127.0.0.1:18080/</pre></div><details><summary>先预测，再对照解释</summary><p>前两条都应获得 nginx 页面。没有其他兜底路由时，第三条通常由代理返回 404。三次都成功要查是否存在匹配所有 Host 的规则。</p></details></section><section id="workshop"><h2>第二组实验　把原理用在另一个场景</h2><h3>HTTPRoute 为什么能被创建却不能转发？</h3><p>这次保留正常入口和 web 后端，另外创建一个域名为 wrong.test 的规则，故意引用不存在的 Service。</p><p>这个测试让你把 Kubernetes 接受一份对象和 Gateway 实现接受并解析这份路由区分开。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: wrong}
+spec:
+  parentRefs: [{name: front}]
+  hostnames: [&quot;wrong.test&quot;]
+  rules:
+  - backendRefs:
+    - name: no-such-backend
+      port: 80
+YAML
+k describe httproute wrong
+k get httproute wrong -o jsonpath=&#x27;{range .status.parents[*].conditions[*]}{.type}{&quot;=&quot;}{.status}{&quot; &quot;}{.reason}{&quot;\n&quot;}{end}&#x27;</pre></div><small>结果示例</small><samp class="sample">可能出现 Accepted=True 与 ResolvedRefs=False；具体原因读控制器上报</samp>
+<h4>逐项解读</h4><table><thead><tr><th>观察项</th><th>为什么要看它</th></tr></thead><tbody><tr><td>parentRefs</td><td>关联现有的 front。先检查是否有对应控制器写入 status.parents。</td></tr><tr><td>hostnames</td><td>只测试独立的 wrong.test，避免改坏前面已验证的两个入口。</td></tr><tr><td>backendRefs.name</td><td>决定接下来查找的 Service。拼写错误和 Service 暂未创建都会影响引用。</td></tr><tr><td>conditions</td><td>记录每个父入口的反馈。若刚创建还没有结果，等几秒再查，不要立即判失败。</td></tr></tbody></table>
+<p><strong>先猜结果　</strong>只修正后端服务名，不动监听器或业务 Deployment，条件会发生什么变化？</p>
+<details><summary>展开验证操作和解释</summary><p></p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k patch httproute wrong --type=json -p=&#x27;[{&quot;op&quot;:&quot;replace&quot;,&quot;path&quot;:&quot;/spec/rules/0/backendRefs/0/name&quot;,&quot;value&quot;:&quot;web&quot;}]&#x27;
+k get httproute wrong -o yaml
+k get svc web</pre></div><p>稍等控制器同步，确认已观察到最新代次。</p><p>若转发仍在另一个终端运行，执行 curl -H &#x27;Host: wrong.test&#x27; http://127.0.0.1:18080/ 核实。</p><p>做完用 k delete httproute wrong 清理这条练习路由。</p></details></section>
+<section id="part7"><h2>第七部分　速查与排障</h2><h3>三条命令，三份证据</h3><table><thead><tr><th>命令</th><th>执行后看什么</th></tr></thead><tbody><tr><td>k get gatewayclass,ingressclass</td><td>核实两种 API 各自由哪个实现处理。</td></tr><tr><td>k describe httproute site</td><td>核对路由附着与后端引用结果。</td></tr><tr><td>k get svc edge-traefik web</td><td>把代理入口端口与业务 Service 端口放在一起比较。</td></tr></tbody></table><table><thead><tr><th>观察位置</th><th>参考现象</th><th>下一步</th></tr></thead><tbody><tr><td>安装标准资源类型</td><td>gatewayclasses、gateways、httproutes 等 CRD 创建</td><td>出现拥有者冲突时不要强制夺取，在新实验集群重做。</td></tr><tr><td>安装同时认识两种入口的控制器</td><td>STATUS: deployed / IngressClass traefik</td><td>若报 additional properties，核对 Chart 的 service.spec.type。k get svc 应找到 edge-traefik。</td></tr><tr><td>先验证旧入口的依赖</td><td>deployment &quot;web&quot; successfully rolled out / ingress.networking.k8s.io/old created</td><td>若入口类名不符，先查 k get ingressclass 和控制器参数。</td></tr><tr><td>提交三个新对象</td><td>gatewayclass…/traefik created / gateway…/front created / httproute…/site created</td><td>提示 no matches for kind 时确认 CRD Established 以及 apiVersion。</td></tr><tr><td>从后端引用往上读状态</td><td>Accepted=True，ResolvedRefs=True</td><td>若 conditions 为空，查控制器日志、类名和 provider 开关。无外部地址时单独核实实际端口转发。</td></tr><tr><td>建立一个本机测试入口</td><td>Forwarding from 127.0.0.1:18080</td><td>端口占用时结束自己先前的转发或调整本地端口，不要改 Gateway 监听端口。</td></tr></tbody></table><p>带着“跨命名空间引用后端还需检查什么？”阅读 <a href="https://kubernetes.io/docs/concepts/services-networking/gateway/">Kubernetes 官方主题文档</a>，再查 <a href="https://gateway-api.sigs.k8s.io/guides/getting-started/">Gateway API 指南</a>。找出一个需要补充到自己解释里的前提。</p><p class="tip"><b>收尾提醒　</b>结束端口转发。d25 内有 Helm 发行版且关联集群级 CRD、类对象，保留到课程集群整体清理，不要直接删除其命名空间重装。</p></section>
+<section id="part8"><h2>第八部分　Day 25 课后测试</h2><p>先隐藏答案，逐题讲出理由。只猜中结果的题，隔天换个条件再做一次。</p><details><summary>Q1　为什么监听器为 8000 而转发到 Service 的 80？</summary><p>Traefik 的 web 容器入口默认 8000，由其 Service 的 80 映射；业务 Service 又是另一跳。</p></details><details><summary>Q2　跨命名空间引用后端还需检查什么？</summary><p>目标命名空间的 ReferenceGrant 是否允许该引用，另核对监听器允许的路由范围。</p></details><details><summary>Q3　引用 Service 时写 targetPort 还是 port？</summary><p>backendRefs.port 选择 Service 的 port，即使容器监听另一端口。</p></details><details><summary>Q4　旧入口正常，新入口只有 404，优先排哪里？</summary><p>同一入口进程和业务后端已经有一条成功路径。先查新路由 Host、父引用、监听器允许的路由和状态条件。</p></details><details><summary>Q5　允许跨空间绑定 Gateway 就等于能任意引用外部 Service 吗？</summary><p>不能。监听器 allowedRoutes 决定路由附着范围，目标空间的 ReferenceGrant 决定跨空间后端引用。</p></details><div id="oral"><h3>同事这样说，你怎样解释？</h3><p><b>“Gateway 是入口，所以 backendRefs 也应该写 8000。”</b></p><p>Traefik 正在 8000 端口监听，网页后端 Service 的 port 和 targetPort 都是 80。你希望 new.test 从本机 18080 能访问。</p><div class="call">拿一张纸画两份 Service，给每个数字标上“属于谁”。如果两个数字恰好相同也不要合并。</div><details><summary>先讲一遍，再看参考回答</summary><p>本机端口先被转到 Traefik 的 Service，再到它的监听器。HTTPRoute 选中的却是下一跳的业务 Service；backendRefs.port 要填该服务的 port。即使业务容器最后改成监听 8081，外部引用也可以保持 80，只要业务服务的映射正确。</p></details></div><a class="btn" href="lab.html#finish">写下证据与最终解释 →</a></section><p id="notice" class="tip"></p></main><footer><a href="../day24/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day26/tutorial.html">下一天 →</a></footer></body></html>

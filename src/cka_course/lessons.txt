@@ -215,7 +215,7 @@ k rollout status deploy/portal --timeout=120s
 @准备两台 kubeadm 节点|setup/production-environment/tools/kubeadm/install-kubeadm/|kubelet 一直重启，一定是安装失败吗？
 使用两台新建、可回滚的 Ubuntu 24.04 虚拟机，分别命名 cka-cp 与 cka-w1。建议各 2 核，内存分别 4 和 3 GiB，磁盘各 25 GiB。先确保宿主机有足够空闲内存。两机私网互通、有固定地址、能访问软件源，网段避开 10.96.0.0/12 和 192.168.0.0/16。为两机创建空白快照。
 CRI 连接 kubelet 和运行时，CNI 为 Pod 配网，CSI 对接存储。两边的 cgroup 驱动要一致。初始化前 kubelet 尚未获得 kubeadm 写入的配置，可能反复重启。先判断启动阶段。
-仅在两台新虚拟机分别执行。确认没有需要保留的 containerd 配置，关闭本次启动的 swap，若重启要再次检查。使用 containerd 1.x 和同一小版本组件。
+仅在两台新虚拟机分别执行。确认没有需要保留的 containerd 配置，关闭本次启动的 swap，若重启要再次检查。核对 containerd 版本和 cgroup 设置，并使用同一次版本组件。
 hostname
 ip -br a
 swapon --show
@@ -352,7 +352,7 @@ etcdpod=etcd-cka-cp
 kubectl -n kube-system exec "$etcdpod" -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key endpoint status -w table
 kubectl -n kube-system exec "$etcdpod" -- etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key snapshot save /var/lib/etcd/cka21.db
 sudo install -m 600 /var/lib/etcd/cka21.db /root/cka21.db
-sudo rm /var/lib/etcd/cka21.db
+sudo cmp -s /var/lib/etcd/cka21.db /root/cka21.db && sudo rm /var/lib/etcd/cka21.db
 # [已在虚拟机安装同版本 etcdutl 时]
 sudo etcdutl snapshot status /root/cka21.db -w table
 sudo etcdutl snapshot restore /root/cka21.db --data-dir=/root/cka21-offline
@@ -409,7 +409,7 @@ Ingress 依赖 IngressClass 和控制器。GatewayClass 选择实现，Gateway �
 kubectl --context kind-cka-lab apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml
 helm repo add cka-traefik https://traefik.github.io/charts
 helm repo update cka-traefik
-helm upgrade --install edge cka-traefik/traefik --version 43.3.1 -n d25 --kube-context kind-cka-lab --set providers.kubernetesGateway.enabled=true --set gateway.enabled=false --set gatewayClass.enabled=false --set ingressClass.name=traefik --set service.type=ClusterIP --wait
+helm upgrade --install edge cka-traefik/traefik --version 43.3.1 -n d25 --kube-context kind-cka-lab --set providers.kubernetesGateway.enabled=true --set gateway.enabled=false --set gatewayClass.enabled=false --set ingressClass.name=traefik --set service.spec.type=ClusterIP --wait
 k get gatewayclass,ingressclass
 k create deploy web --image=nginx:alpine
 k expose deploy web --port=80
@@ -469,7 +469,7 @@ YAML
 sleep 5
 k exec friend -- wget -T 3 -qO- http://web
 k exec other -- wget -T 3 -qO- http://web
-=策略前都成功，策略后只有 friend 成功，最后一条预期失败。若两个仍都成功，检查插件和已有放行策略。结束后 kubectl delete ns d26。|同一条 from 项里写 namespaceSelector 与 podSelector 是什么关系？|同一项表示同时满足，拆成两项表示任意命中。|交付变更前后四格通信矩阵，说明怎样额外拒绝出站而保留 DNS。|空的 podSelector 选中谁？|作为策略目标时选中该命名空间的所有 Pod。
+=策略前都成功，策略后只有 friend 成功，最后一条预期失败。若两个仍都成功，检查插件和已有放行策略。所有加练完成并确认只有本课资源后，再执行 kubectl delete ns d26。|同一条 from 项里写 namespaceSelector 与 podSelector 是什么关系？|同一项表示同时满足，拆成两项表示任意命中。|交付变更前后四格通信矩阵，说明怎样额外拒绝出站而保留 DNS。|空的 podSelector 选中谁？|作为策略目标时选中该命名空间的所有 Pod。
 @从临时卷到持久卷|concepts/storage/persistent-volumes/|删除并重建 Pod，为什么有的文件仍然存在？
 emptyDir 随 Pod 生命周期存在，容器重启仍可读。PVC 声明容量、访问模式和存储类别，PV 表示可绑定的存储，CSI 插件对接后端。ReadWriteOnce 表示单节点读写，并不保证只有一个 Pod。
 把 emptyDir 比作房间内的白板，持久卷比作独立储物柜。换房间后还需要拿同一张柜卡才能看到原文件。
