@@ -1,5 +1,7 @@
 """从逐日教学素材生成纯静态 HTML。执行时不访问集群或网络。"""
 from pathlib import Path
+import re
+import sys
 from html import escape as e
 
 SRC = Path(__file__).resolve().parent
@@ -78,8 +80,9 @@ def page(path,title,body,n=0):
     prev=f'<a href="../day{n-1:02}/tutorial.html">← 前一天</a>' if n>1 else ''
     nxt=f'<a href="../day{n+1:02}/tutorial.html">下一天 →</a>' if 0<n<42 else ''
     export='<button id="export" class="ghost">导出本页笔记</button>' if n else ''
+    extra_head = '<link rel="stylesheet" href="day01.css"><script defer src="day01.js"></script>' if n == 1 else ''
     path.parent.mkdir(exist_ok=True)
-    path.write_text(f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} · CKA 42</title><link rel="stylesheet" href="{up}assets/style.css"><script defer src="{up}assets/app.js"></script></head>
+    path.write_text(f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} · CKA 42</title><link rel="stylesheet" href="{up}assets/style.css"><script defer src="{up}assets/app.js"></script>{extra_head}</head>
 <body data-day="{n}" data-part="{path.stem}">{nav}<main class="{'lesson' if n else 'home'}">{body}<p id="notice" class="tip"></p></main><footer>{prev}<a href="{up}index.html">课程总览</a>{export}{nxt}</footer></body></html>''')
 
 
@@ -109,6 +112,13 @@ mkdir -p "$HOME/.cka42/day{n:02}"
 cd "$HOME/.cka42/day{n:02}"
 k get pods'''
     return '<details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p>'+code(init)+'</details>'
+
+
+def first_day(part):
+    """读取第一天的长篇 HTML，复用已有的命令复制与笔记组件。"""
+    html = (SRC / 'day01' / (part + '.html')).read_text()
+    html = re.sub(r'<bash>\n(.*?)\n</bash>', lambda m: code(m[1]), html, flags=re.S)
+    return re.sub(r'<note key="(.*?)">(.*?)</note>', lambda m: note(m[1], m[2]), html)
 
 
 def daily(n,s):
@@ -149,10 +159,17 @@ def daily(n,s):
 <section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　{q1}</summary>{a1}</details><details><summary>02　{q2}</summary>{a2}</details><details><summary>03　{q3}</summary>{a3}</details>{note('mistake','我曾经以为… 现在根据… 修正为…')}</section>
 <section><h2>费曼复述 · 90 秒</h2><p>{question} 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p>{note('teach','第二版解释与明天的回忆问题')}<p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section>'''
     folder=ROOT/f'day{n:02}'
+    if n == 1:
+        tutorial, content = first_day('tutorial'), first_day('lab')
     page(folder/'tutorial.html',title,tutorial,n)
     page(folder/'lab.html','实验 · '+title,content,n)
     return f'<a class="card" data-n="{n}" href="day{n:02}/tutorial.html"><small>DAY {n:02} · {env} · {HOURS[w][(n-1)%7]} min</small><h3>{title}</h3><p>{question}</p><span>开始学习 →</span></a>'
 
+
+# 单独审阅第一天时不写入目录页和后续课程。
+if sys.argv[1:] == ['--day01']:
+    daily(1, raw[0])
+    sys.exit(0)
 
 cards=[daily(i,s) for i,s in enumerate(raw,1)]
 home='''<div class="hero"><div class="tag">CERTIFIED KUBERNETES ADMINISTRATOR　/　01 — 42</div><h1>把 Kubernetes 讲明白</h1><p>六周实操课　·　先预测，亲手验证，找出误解，再教给别人。</p><a id="resume" class="btn" href="day01/tutorial.html">继续学习 →</a>　<a href="#setup">准备实验环境</a></div>

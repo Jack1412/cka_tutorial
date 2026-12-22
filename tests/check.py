@@ -10,6 +10,10 @@ links=set()
 for p in pages:
     soup=BeautifulSoup(p.read_text(),'html.parser')
     assert soup.title and soup.h1 and soup.find('main'),p
+    # 页内跳转和交互控件不能使用相同的 ID。
+    ids=[el['id'] for el in soup.select('[id]')]
+    assert len(ids)==len(set(ids)),p
+    assert not soup.select('bash,note'),p
     for a in soup.select('[href],[src]'):
         href=a.get('href') or a.get('src')
         if href.startswith('https://'):

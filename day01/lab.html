@@ -1,16 +1,191 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 从一条命令看懂集群 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
-<body data-day="1" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 01　/　WEEK 1　·　90 分钟　·　kind</div><h1>从一条命令看懂集群</h1><p>你只提交了一份声明，为什么会有两个容器开始运行？</p></div><h2>实验任务</h2><p>画出控制面和节点，再从系统 Pod、事件、所有者字段逐项找证据。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 从一条命令看懂集群 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="day01.css"><script defer src="day01.js"></script></head>
+<body data-day="1" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero" id="top"><div class="tag">DAY 01　/　实验课　·　50 分钟，不含首次下载</div><h1>追踪一个被删除的 Pod</h1><p>今天你要搭建一个本机集群，发布双副本网页，亲手删除一个 Pod，再证明替补由谁创建。最后用一次缩容检验你的解释。</p><a class="btn" href="#prepare">开始搭建 ↓</a>　<a href="tutorial.html#map">回看组件图</a></div>
+<div class="pill"><a href="#prepare">环境</a><a href="#observe">1 系统组件</a><a href="#node">2 进入节点</a><a href="#deploy">3 发布</a><a href="#events">4 追踪</a><a href="#delete">5 删除</a><a href="#scale">6 缩容</a><a href="#visit">7 访问</a><a href="#quiz">自测与交付</a></div>
+<div class="note"><b>操作范围</b>　只在自己的 Linux 实验机使用 Bash。命令不会在网页中自动执行。每块执行后先核对结果，出现非预期错误就停下。浅色代码框是示例输出，名字、地址、事件顺序和时间会不同。</div>
+<section id="prepare"><h2>准备　先让本机有一个可用的集群</h2>
+<p>本课使用 kind（Kubernetes in Docker）。外层 Docker 启动一台容器化的 Linux 节点，里面运行真正的 Kubernetes 控制面、kubelet 和 containerd。单节点适合看控制循环，但这两个副本仍会共享同一台机器的故障风险。</p>
+<samp class="sample">Ubuntu 宿主机
+├── kubectl  ── HTTPS ──→ 节点里的 API Server
+├── kind     ── 管理实验集群
+└── Docker
+    └── cka-lab-control-plane
+        ├── kubelet、containerd
+        ├── kube-system 中的控制面和网络组件
+        └── d01 中的 web 业务 Pod</samp>
+<div class="call">整套课程统一用 <b>cka-lab</b>、上下文 <b>kind-cka-lab</b>、名字空间 <b>d01</b>。若之前单独试过 cka-day1，那是另一个集群。旧环境不需要删除，也不要混用它的配置文件。</div>
+<h3>A　确认本机工具</h3>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+docker context show
+docker info --format &#x27;{{.ServerVersion}}&#x27;
+kind version
+kubectl version --client</pre></div>
+<p>先确认 Docker 指向你自己的本机。客户端存在但 docker info 报错，意味着还没有可用的 Docker 服务连接。只有 Docker 能正常响应才能创建集群。</p>
+<details><summary>缺少 kind、kubectl 或 Docker 报 permission denied</summary><p>在新标签页打开<a href="../index.html#setup" target="_blank" rel="noopener">课程环境准备</a>。Ubuntu x86_64 用户可按指南校验并安装 kind、kubectl。Docker 权限不足时按“临时授权”一节在自己的普通终端操作，保持同一 Bash 窗口。已在首页完成集群创建则跳过 B 的创建命令。Docker 尚未安装时先按 <a href="https://docs.docker.com/engine/install/ubuntu/">Docker 的 Ubuntu 安装说明</a>准备。不要把系统密码写进笔记。</p></details>
+<h3>B　只在第一次创建</h3>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>mkdir -p &quot;$HOME/.cka42&quot;
 export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
-kubectl --context kind-cka-lab get nodes
-kubectl --context kind-cka-lab create namespace d01 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
-k(){ kubectl --context kind-cka-lab -n d01 &quot;$@&quot;; }
-mkdir -p &quot;$HOME/.cka42/day01&quot;
-cd &quot;$HOME/.cka42/day01&quot;
-k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get nodes -o wide
+export KIND_EXPERIMENTAL_PROVIDER=docker
+kind get clusters</pre></div>
+<p>列表中没有 cka-lab 且没有其他报错，执行下面一块。<b>如果已经有 cka-lab，跳过创建。</b> kind 会准备节点镜像、引导控制面并安装默认网络与存储组件。首次下载较慢，等待参数主要约束控制面就绪时间。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kind create cluster --name cka-lab --kubeconfig &quot;$KUBECONFIG&quot; --wait 240s</pre></div>
+<details><summary>已有 cka-lab，但配置文件丢了</summary><p>仅在确认这是你的课程集群后，将配置重新导出到课程的独立文件。文件含有访问凭据，不要上传。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kind export kubeconfig --name cka-lab --kubeconfig &quot;$HOME/.cka42/config&quot;</pre></div></details>
+<h3 id="shell">C　每次新开 Bash 都从这里开始</h3>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl config current-context
+kubectl --context kind-cka-lab cluster-info
+kubectl --context kind-cka-lab get nodes -o wide</pre></div>
+<samp class="sample">kind-cka-lab
+Kubernetes control plane is running at https://127.0.0.1:…
+NAME                    STATUS   ROLES           VERSION
+cka-lab-control-plane   Ready    control-plane   v1.37.0</samp>
+<p>只有在目标与上面一致、节点 Ready 后才进入下一步。NotReady 时先等一会儿，持续不就绪可查看 <code>kubectl --context kind-cka-lab describe node cka-lab-control-plane</code> 的 Conditions 和 Events。若临时授权已过期，Docker 操作需要重新授权，kubectl 直接通过 API 访问集群。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab create namespace d01 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -</pre></div>
+<p>左边只生成命名空间清单，右边提交它。若你平常把 k 设成 alias，请先在这个实验终端单独执行 <code>unalias k</code>。再定义临时函数，确保后面的命令都固定指向这个集群。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k(){ kubectl --context kind-cka-lab -n d01 &quot;$@&quot;; }
+k get deployment,rs,pods</pre></div>
+<p>首次看到 No resources found 很正常。若已有其他应用，先确认来源再继续。本课的 web 是专用实验对象。已有本课的 web 可先看<a href="#repeat">重做说明</a>。</p></section>
+<section id="observe"><small>实验 1　/　宿主机</small><h2>在系统 Pod 里点名</h2>
+<p>先猜一下，能列出 kubelet 吗？为什么？运行以下命令。Node 是集群级对象，列出它时不受 d01 限制。系统 Pod 则要显式切到 kube-system。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get nodes -o wide
 kubectl --context kind-cka-lab -n kube-system get pods -o wide
-k create deployment web --image=nginx:alpine --replicas=2
-k rollout status deploy/web --timeout=180s
-k get rs,pod -o &#x27;custom-columns=NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,NODE:.spec.nodeName&#x27;
-k get events --sort-by=.metadata.creationTimestamp</pre></div><section><h2>验收与项目</h2><div class="call">找到一个 ReplicaSet、两个 Pod 以及 Scheduled 和 Started 事件。若拉取镜像失败，查看 k describe pods 最下面的事件。</div><p>画一张请求路径图，分别标出谁写入、谁选机器、谁执行。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　为什么看不到 kubelet Pod？</summary>它是节点上的进程。这个集群的控制面组件是静态 Pod，kubelet 按本地清单管理它们。</details><details><summary>02　API Server 暂停后，正在运行的服务一定会立刻停止吗？</summary>通常不会。运行时仍维持已有容器，但新的资源操作、状态同步和调度会受影响。</details><details><summary>03　两个 Pod 都没有 nodeName 时，优先沿哪一条链路找原因？</summary>看 FailedScheduling 事件和 schedulerName，再查节点资源、污点、亲和性。只有分配节点后才轮到该节点的 kubelet 拉镜像。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
-<section><h2>费曼复述 · 90 秒</h2><p>你只提交了一份声明，为什么会有两个容器开始运行？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day02/tutorial.html">下一天 →</a></footer></body></html>
+kubectl --context kind-cka-lab -n kube-system get deployment,daemonset</pre></div>
+<samp class="sample">NAME                                       READY   STATUS
+coredns-…                                  1/1     Running
+etcd-cka-lab-control-plane                 1/1     Running
+kindnet-…                                  1/1     Running
+kube-apiserver-cka-lab-control-plane       1/1     Running
+kube-controller-manager-cka-lab-control-plane 1/1   Running
+kube-proxy-…                               1/1     Running
+kube-scheduler-cka-lab-control-plane       1/1     Running</samp>
+<table><tr><th>找到这些名字</th><th>用自己的话解释</th></tr><tr><td>etcd、apiserver</td><td>谁保存目标？kubectl 和谁直接通信？</td></tr><tr><td>controller-manager、scheduler</td><td>谁负责补数量？谁给新对象选节点？</td></tr><tr><td>coredns、kindnet、kube-proxy</td><td>谁查名字、谁帮 Pod 接网、谁维护服务转发规则？</td></tr></table>
+<p>再查节点详情。找出 <b>Ready、Allocatable、Container Runtime Version、Kubelet Version</b>。Allocatable 指能分给 Pod 的总预算，不能直接当作此刻的空闲余量。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k describe node cka-lab-control-plane</pre></div>
+<div class="call">验收：你能在屏幕上指出四个控制面组件，并解释为什么 kubelet 不在 Pod 列表里。若看到的是多个节点，先确认当前环境与本课一致。</div></section>
+<section id="node"><small>实验 2　/　只读观察</small><h2>从外层 Docker 走进节点</h2>
+<p>以下命令都从宿主机执行。<code>docker exec</code> 后半部分在节点容器里运行，执行完自动回到宿主机。这样不会误把本机系统服务当成实验节点。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>docker ps --filter name=cka-lab-control-plane
+docker exec cka-lab-control-plane ls -1 /etc/kubernetes/manifests
+docker exec cka-lab-control-plane systemctl is-active kubelet containerd
+docker exec cka-lab-control-plane crictl ps</pre></div>
+<p>核对两次 active 和四份控制面清单。crictl 的输出中能找到 kube-apiserver 等容器。若想交互探索，可另开一次 <code>docker exec -it cka-lab-control-plane bash</code>，使用 <code>exit</code> 回到宿主机。不要把实验后半段的 kubectl 命令输在节点里。</p>
+<details><summary>怎样用证据说明静态 Pod 来自本地文件？</summary>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab -n kube-system get pod kube-apiserver-cka-lab-control-plane -o go-template=&#x27;{{index .metadata.annotations &quot;kubernetes.io/config.source&quot;}}{{&quot;\n&quot;}}&#x27;</pre></div>
+<p>本课环境通常输出 file。结合清单目录与 kubelet 服务状态，解释为什么不必先有一个可用的 API Server 才能启动这份 Pod。</p></details></section>
+<section id="deploy"><small>实验 3　/　提交声明</small><h2>只创建一个 Deployment</h2>
+<p>第一步只预览对象，不向服务器创建应用。对应<a href="tutorial.html#loop">教程里的 YAML</a>找出数量、标签和镜像。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deployment web --image=nginx:alpine --replicas=2 --dry-run=client -o yaml
+k get deploy</pre></div>
+<p>第二步去掉 dry-run，观察对象从生成到就绪。两条 get 之间输出可能不同。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deployment web --image=nginx:alpine --replicas=2
+k get deployment,rs,pods -o wide
+k rollout status deployment/web --timeout=180s
+k get deployment,rs,pods</pre></div>
+<samp class="sample">NAME             READY   UP-TO-DATE   AVAILABLE
+deployment.apps/web   2/2     2            2
+
+NAME                       DESIRED   CURRENT   READY
+replicaset.apps/web-7c9…   2         2         2
+
+NAME                READY   STATUS    RESTARTS
+pod/web-7c9…-aa     1/1     Running   0
+pod/web-7c9…-bb     1/1     Running   0</samp>
+<p>Deployment 的 2/2 数的是就绪副本与期望副本，Pod 的 1/1 数的是该 Pod 内已就绪和总的普通容器。ReplicaSet 的 DESIRED、CURRENT、READY 能帮你区分“想要两个”“已有两个”和“两个都能接活”。</p>
+<details><summary>超时怎么办？先不要删除重试</summary>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get pods -o wide
+k describe pods
+k get events --sort-by=.metadata.creationTimestamp</pre></div>
+<p>没有节点名先读 FailedScheduling；有节点名但还在 ContainerCreating 时找网络、挂载或镜像事件。若提示 ImagePullBackOff，往前找到第一条 Failed 消息，区分网络超时、限流和镜像标签错误。镜像未拉到时，应用日志通常帮不上忙。</p></details></section>
+<section id="events"><small>实验 4　/　还原控制链</small><h2>到底是谁创建了谁？</h2>
+<p>名字前缀提示了可能的关系。用所有者字段核实，再观察具体事件。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get rs,pods -o &#x27;custom-columns=NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,PARENT:.metadata.ownerReferences[0].name&#x27;
+k describe deployment web
+k describe rs -l app=web
+k get events --sort-by=.metadata.creationTimestamp</pre></div>
+<samp class="sample">NAME            OWNER        PARENT
+web-7c9…        Deployment   web
+web-7c9…-aa     ReplicaSet   web-7c9…
+web-7c9…-bb     ReplicaSet   web-7c9…</samp>
+<p>在 describe 的 Events 部分，查找这些信号。缓存和事件过期会导致个别行缺失，优先保证对象关系可核对。</p>
+<table><tr><th>事件</th><th>通常由谁报告</th><th>已经能确定什么</th></tr>
+<tr><td>ScalingReplicaSet</td><td>Deployment 控制器</td><td>对应版本的目标规模发生变化。</td></tr>
+<tr><td>SuccessfulCreate</td><td>ReplicaSet 控制器</td><td>Pod 对象创建请求成功。</td></tr>
+<tr><td>Scheduled</td><td>调度器</td><td>已分配节点，不代表进程已启动。</td></tr>
+<tr><td>Pulled</td><td>kubelet</td><td>镜像已经准备好，可能是缓存命中。</td></tr>
+<tr><td>Created、Started</td><td>kubelet</td><td>容器创建并启动，业务是否可用还要实测。</td></tr></table>
+<label>选一条真实事件，用“谁做了什么、它还不能证明什么”来解释<textarea aria-label="选一条真实事件，用“谁做了什么、它还不能证明什么”来解释" data-save="chain" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section id="delete"><small>实验 5　/　改变实际状态</small><h2>删除一个 Pod，追踪它的替补</h2>
+<p>这是今天的核心实验。确认 d01 只有本课的 web，且两个副本都为 Ready。每个 Pod 即使名字相似也有独立 UID。先记下两个 UID 和 ReplicaSet 名字。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get deployment web
+k get rs -l app=web
+k get pods -l app=web -o custom-columns=NAME:.metadata.name,UID:.metadata.uid,NODE:.spec.nodeName
+victim=$(k get pods -l app=web -o jsonpath=&#x27;{.items[0].metadata.name}&#x27;)
+echo &quot;$victim&quot;</pre></div>
+<label>写下两个 UID 的末六位，圈出即将删除的名字。你预测哪一个 UID 会留下？<textarea aria-label="写下两个 UID 的末六位，圈出即将删除的名字。你预测哪一个 UID 会留下？" data-save="before" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<p>只删除上面选中的实验 Pod。<code>--wait=false</code> 让客户端提交删除请求后尽快返回，方便观察中间状态。看到两行 Running 且均为 1/1、没有 Terminating 后按 <b>Ctrl+C</b> 退出观察，应用不会因此停止。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k delete pod &quot;$victim&quot; --wait=false
+k get pods -l app=web -w</pre></div>
+<samp class="sample">web-7c9…-aa   1/1   Terminating
+web-7c9…-bb   1/1   Running
+web-7c9…-cc   0/1   Pending
+web-7c9…-cc   0/1   ContainerCreating
+web-7c9…-cc   1/1   Running</samp>
+<p>若新副本出现得非常快，你可能错过 Pending。<code>-w</code> 输出的是变化记录，同名对象可以出现多次。最后再取一次快照，不要按滚动输出的行数统计副本。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k get pods -l app=web -o custom-columns=NAME:.metadata.name,UID:.metadata.uid,RESTARTS:.status.containerStatuses[0].restartCount
+k describe rs -l app=web
+k get deploy web -o &#x27;custom-columns=TARGET:.spec.replicas,READY:.status.readyReplicas&#x27;</pre></div>
+<div class="call"><b>验收：</b>一个 UID 保留，一个 UID 换新。ReplicaSet 的名字未变，通常能在事件中找到新的 SuccessfulCreate。目标仍为 2。仅凭 RESTARTS=0 不能证明替换，关键证据是新旧 UID。</div>
+<details><summary>这里应该说 Docker 自动重启了原来的容器吗？</summary><p>不应这样描述。这次删除了整个 Pod 对象。ReplicaSet 控制器发现缺额后创建了一个全新的对象，调度器重新选择节点，kubelet 再启动容器。若只是进程退出并由 kubelet 按策略重启，原 Pod 的 UID 通常会保留。</p></details></section>
+<section id="scale"><small>实验 6　/　改变期望状态</small><h2>同样少一个 Pod，这次为什么不补？</h2>
+<p>先预测缩容后 Deployment 的 spec.replicas、ReplicaSet 的 DESIRED 和最终运行 Pod 数。不要预言哪一个名字会留下，选择删除对象由控制器处理。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k scale deployment/web --replicas=1
+k rollout status deployment/web --timeout=120s
+k get deployment,rs,pods</pre></div>
+<p>若仍看到旧 Pod 在 Terminating，几秒后再执行最后一行。接着扩至 3 个副本，再把目标恢复为 2。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k scale deployment/web --replicas=3
+k rollout status deployment/web --timeout=120s
+k get deployment,rs,pods -o wide</pre></div>
+<p>分别观察三个副本的 NODE。即使三个都 Ready，单节点宕机仍可能让它们同时中断。记录后再恢复。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k scale deployment/web --replicas=2
+k rollout status deployment/web --timeout=120s
+k get deployment,rs,pods</pre></div>
+<details><summary>先写下你的数字，再核对稳定后的预期结果</summary>
+<table><tr><th>操作</th><th>Deployment 目标</th><th>最终就绪数</th></tr><tr><td>首次发布</td><td>2</td><td>2</td></tr><tr><td>删除一个 Pod</td><td>2</td><td>2</td></tr><tr><td>缩容</td><td>1</td><td>1</td></tr><tr><td>扩容</td><td>3</td><td>3</td></tr><tr><td>恢复</td><td>2</td><td>2</td></tr></table>
+<p>这里假设资源正常、镜像可用。副本数变化不涉及 Pod 模板变更，因此通常沿用同一个 ReplicaSet。若就绪数没有追上目标，先查新 Pod 的节点和事件。</p></details></section>
+<section id="visit"><small>实验 7　/　验证应用</small><h2>让浏览器真的收到一页 HTML</h2>
+<p>在当前终端启动端口转发，只监听本机回环地址。18080 是电脑上的端口，80 是目标 Pod 中 nginx 的端口。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k port-forward --address 127.0.0.1 deployment/web 18080:80</pre></div>
+<p>看到 Forwarding from 127.0.0.1:18080 后保持终端开启。用浏览器打开 <a href="http://127.0.0.1:18080/" target="_blank" rel="noopener">本机 nginx 页面</a>，或在<b>另一个宿主机终端</b>执行：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>curl -i http://127.0.0.1:18080/</pre></div>
+<samp class="sample">HTTP/1.1 200 OK
+Server: nginx/…
+…
+&lt;h1&gt;Welcome to nginx!&lt;/h1&gt;</samp>
+<p>回到转发终端按 Ctrl+C。查看两个 Pod 的日志，找出哪一个实际接到了请求。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k logs -l app=web --prefix --tail=10</pre></div>
+<p>看到带 Pod 前缀的 GET / 和 200 即可。若端口被占用，改用 18081:80，同时更改浏览器地址。若会话期间选中的 Pod 被替换，需重新建立转发。</p>
+<div class="call"><b>准确描述结论：</b>浏览器通过 kubectl 建立的临时转发访问到了其中一个 nginx。今天没有创建 Service，因此不能从这里推出 DNS、负载均衡或两个后端都能处理请求。</div></section>
+<section id="quiz"><h2>闭卷自测　先说答案，再打开</h2>
+<details><summary>01　kubectl get pods 会直接去读 etcd 吗？</summary><p>kubectl 根据 kubeconfig 访问 API Server。API Server 负责资源接口和访问控制，正常客户端不直连 etcd。也不必假设每次查询都会触发一次新的存储读取。</p></details>
+<details><summary>02　两台节点各有 4 张可分配的 GPU，能放下一个请求 8 卡的 Pod 吗？</summary><p>不能。一份 Pod 的绑定只能指定一个节点。跨机训练需要多个 Pod 和相应的分布式训练机制。</p></details>
+<details><summary>03　删掉副本后，谁创建、谁选机器、谁启动容器？</summary><p>ReplicaSet 控制器向 API 创建新 Pod，调度器提交节点绑定，节点 kubelet 通过 CRI 请求容器运行时启动容器。Deployment 控制器维护应用版本与 ReplicaSet 目标。</p></details>
+<details><summary>04　控制面临时失联，已有训练进程会立即停止吗？</summary><p>通常仍能继续运行。节点和本地运行时可以维持已有进程。新调度、状态同步、依赖 API 的业务请求可能受影响。不要为答这题主动停掉控制面。</p></details>
+<details><summary>05　Pod 名字和 UID 没变，RESTARTS 由 0 变 1，先查哪里？</summary><p>先看 k describe pod 具体名称 中的 Last State 与退出码，再尝试 k logs 具体名称 --previous。如果出现新 UID，则应确认是否为新建对象并查看控制器事件。</p></details>
+<details><summary>06　为什么 kube-system 能列出 API Server，却看不到 kubelet？</summary><p>这套布局用 kubelet 读取本地静态清单启动 API Server，并在 API 中反映它。kubelet 自身是节点服务，可以用 systemctl 验证。</p></details>
+<details><summary>07　已有两个 Pod，READY 都是 0/1，怎样判断是不是调度问题？</summary><p>先用 k get pods -o wide 查 NODE。尚未绑定时读 FailedScheduling，绑定后再检查网络、卷、拉取镜像、容器退出与探针。READY 单个数字无法定位具体环节。</p></details>
+<details><summary>08　挑战题 · 如果用 k run 直接创建一个独立 Pod，删除后还会自动补回吗？</summary><p>没有其他控制器维护它时，通常不会。先查 ownerReferences。容器的重启策略作用在 Pod 仍存在的前提下，不能恢复一个已被删除的独立对象。</p></details>
+<label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>交付项目　给下一位值班同事讲清楚</h2>
+<p>用一页纸画出 <b>kubectl → API Server</b>，再画出与 API 协作的 etcd、控制器、调度器和 kubelet，最后把容器运行时放到节点里。用另一种颜色标记删除 A 时重新参与工作的组件。不要把草图画成调度器直接调用 kubelet 的同步流程。</p>
+<label>我的实验记录：两个 UID 的变化、ReplicaSet 事件、缩容后的目标、网页响应与日志<textarea aria-label="我的实验记录：两个 UID 的变化、ReplicaSet 事件、缩容后的目标、网页响应与日志" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<p>最后合上教程，用 90 秒向一个只会 Docker 的人讲解开场问题。先解释为何补出 C，再解释如何真正缩到一个。说出一个系统暂时达不到目标的例子。回看<a href="tutorial.html#start">第一版解释</a>，圈出你修改过的那句话。</p>
+<label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<p><label><input type="checkbox" data-save="done"> 我能独立复现实验、用证据区分重启和替换，并解释删除和缩容的不同。</label></p></section>
+<section id="repeat"><h2>收尾与重做</h2><p>明天会使用 d02，今天的 d01 可以保留。若要重做，先核对命名空间、镜像和所有者，确认 web 只是本课应用。下方命令会删除该 Deployment 及其受管副本，保留集群和其他应用。删除前先保存需要的实验记录。</p>
+<details><summary>可选 · 仅清理本课 web 应用</summary>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab -n d01 get deployment web -o wide</pre></div>
+<p>确认后再执行：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab -n d01 delete deployment web</pre></div></details>
+<p>需要复习时回到 <a href="#shell">终端设置</a> 或 <a href="#deploy">重新发布</a>。延伸阅读可查 <a href="https://kind.sigs.k8s.io/docs/user/quick-start/">kind 快速入门</a> 和 <a href="https://kubernetes.io/docs/tasks/access-application-cluster/port-forward-access-application-cluster/">端口转发原理与用法</a>。</p></section>
+<p id="notice" class="tip"></p></main><footer><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day02/tutorial.html">下一天 →</a></footer></body></html>
