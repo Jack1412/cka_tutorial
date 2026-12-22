@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 污点、容忍与专用节点 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="13" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 13　/　WEEK 2　·　75 分钟　·　kind</div><h1>污点、容忍与专用节点</h1><p>获得进入 GPU 节点的许可，是否也保证会被分配到 GPU 节点？</p></div><h2>实验任务</h2><p>只在独立 kind 节点临时添加 NoSchedule。对比有无容忍的两个 Pod，结束后立即移除污点。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d13 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d13 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day13&quot;
+cd &quot;$HOME/.cka42/day13&quot;
+k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>node=$(k get nodes -o jsonpath=&#x27;{.items[0].metadata.name}&#x27;)
+k taint node &quot;$node&quot; cka.example/reserved=lab:NoSchedule
+k run normal --image=nginx:alpine
+k run allowed --image=nginx:alpine --overrides=&#x27;{&quot;spec&quot;:{&quot;tolerations&quot;:[{&quot;key&quot;:&quot;cka.example/reserved&quot;,&quot;operator&quot;:&quot;Equal&quot;,&quot;value&quot;:&quot;lab&quot;,&quot;effect&quot;:&quot;NoSchedule&quot;}]}}&#x27;
+k wait --for=condition=Ready pod/allowed --timeout=120s
+k get pods -o wide
+k describe pod normal | tail -10
+k taint node &quot;$node&quot; cka.example/reserved:NoSchedule-
+k wait --for=condition=Ready pod/normal --timeout=120s</pre></div><section><h2>验收与项目</h2><div class="call">单节点下 allowed 先运行，移除污点后 normal 才能启动。中断也要执行倒数第二行清理。</div><p>设计一套 GPU 节点准入方案，分别说明污点、容忍、标签和资源请求的作用。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　NoSchedule 会把之前的 Pod 赶走吗？</summary>不会，仅影响新的调度。</details><details><summary>02　怎样让普通任务尽量避开某个节点但必要时能用？</summary>使用 PreferNoSchedule，理解它是软约束。</details><details><summary>03　可以为普通业务盲目容忍所有污点吗？</summary>这会破坏专用节点或维护约束，应仅容忍经过确认的键和值。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>获得进入 GPU 节点的许可，是否也保证会被分配到 GPU 节点？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day12/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day14/tutorial.html">下一天 →</a></footer></body></html>

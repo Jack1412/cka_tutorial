@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 节点失联与 kubelet · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="31" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 31　/　WEEK 5　·　120 分钟　·　虚拟机</div><h1>节点失联与 kubelet</h1><p>节点变为 NotReady，容器一定已经停止吗？</p></div><h2>实验任务</h2><p>只在空闲的第 17 天虚拟机练习。打开两个终端，先设置 120 秒自动恢复，再短暂停止工作节点的 kubelet。自动恢复未设成功就不要停止。</p><div class="note">仅限第 15 天的一次性虚拟机。核对 hostname、上下文和快照。不同主机的命令分段执行。禁止在宿主机、共享或生产环境操作。</div><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre># [cka-cp]
+kubectl get nodes
+kubectl -n kube-node-lease get lease cka-w1 -o yaml
+# [cka-w1]
+sudo systemd-run --unit=&quot;cka-rescue-$(date +%s)&quot; --on-active=120s /usr/bin/systemctl start kubelet &amp;&amp; sudo systemctl stop kubelet
+sudo systemctl is-active containerd
+sudo journalctl -u kubelet -n 15 --no-pager
+# [cka-cp] 观察约 60 秒，Ctrl+C 结束
+kubectl get nodes -w
+kubectl describe node cka-w1</pre></div><label>故障假设与第一条证据<textarea aria-label="故障假设与第一条证据" data-save="hypothesis" placeholder="先合上资料，用自己的话写下来…"></textarea></label><details><summary>完成诊断后查看修复步骤</summary><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre># [cka-w1]
+sudo systemctl start kubelet
+# [cka-cp]
+kubectl wait node/cka-w1 --for=condition=Ready --timeout=180s
+kubectl -n kube-node-lease get lease cka-w1 -o yaml</pre></div></details><section><h2>验收与项目</h2><div class="call">Lease 再次推进且节点变成 Ready。不同心跳阈值可能使短暂停机没有出现 NotReady，保留观测时间。</div><p>编写值班手册，要求标出在哪台机器查哪一项和自动恢复时刻。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　为什么先检查 containerd？</summary>可以区分节点代理中断和底层容器运行时故障。</details><details><summary>02　节点 Ready 但 SchedulingDisabled 说明什么？</summary>健康状态正常，但被 cordon；确认维护完成后再 uncordon。</details><details><summary>03　为什么不能只依据控制台状态立即断言机器断电？</summary>多个故障都会让心跳消失，本机或带外观测能区分原因。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>节点变为 NotReady，容器一定已经停止吗？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day30/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day32/tutorial.html">下一天 →</a></footer></body></html>

@@ -1,0 +1,14 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 初始化控制平面 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="16" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 16　/　WEEK 3　·　120 分钟　·　虚拟机</div><h1>初始化控制平面</h1><p>为什么 init 成功后节点仍可能 NotReady？</p></div><h2>实验任务</h2><p>仅在 cka-cp 执行。单私网网卡，CIDR 无重叠，已完成第 15 天。先预拉取镜像，再安装固定版本 Calico。首次运行前阅读下载的清单。</p><div class="note">仅限第 15 天的一次性虚拟机。核对 hostname、上下文和快照。不同主机的命令分段执行。禁止在宿主机、共享或生产环境操作。</div><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>sudo kubeadm config images pull --kubernetes-version v1.37.3
+sudo kubeadm init --kubernetes-version v1.37.3 --pod-network-cidr=192.168.0.0/16
+mkdir -p &quot;$HOME/.kube&quot;
+sudo install -m 600 -o &quot;$(id -u)&quot; -g &quot;$(id -g)&quot; /etc/kubernetes/admin.conf &quot;$HOME/.kube/config&quot;
+kubectl get nodes
+sudo ls /etc/kubernetes/manifests
+curl -fL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml -o calico.yaml
+less calico.yaml
+kubectl apply -f calico.yaml
+kubectl get pods -n kube-system -o wide
+kubectl wait --for=condition=Ready node/cka-cp --timeout=300s</pre></div><section><h2>验收与项目</h2><div class="call">能读取 API、列出四份静态清单，控制节点 Ready。单控制节点带污点时普通负载可能等待第 17 天。</div><p>画出开机后从 systemd 到控制面的依赖顺序。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　init 超时先看什么？</summary>查看 sudo journalctl -u kubelet -n 60 和 sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock ps -a，定位首个失败组件。</details><details><summary>02　为什么不能把 admin.conf 发给所有同学？</summary>它包含集群管理凭据，应给每个人分配最小必要权限。</details><details><summary>03　什么证据可以证明 API 已经可响应？</summary>带正确凭据的 kubectl get --raw=/readyz 返回健康结果，再查看组件 Pod。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>为什么 init 成功后节点仍可能 NotReady？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day15/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day17/tutorial.html">下一天 →</a></footer></body></html>

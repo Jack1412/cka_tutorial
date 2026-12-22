@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · Service 的三种入口 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="23" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 23　/　WEEK 4　·　90 分钟　·　kind</div><h1>Service 的三种入口</h1><p>客户端访问 8080，应用只监听 80，怎样连接？</p></div><h2>实验任务</h2><p>先验证 ClusterIP，再改为 NodePort，最后观察没有负载均衡实现时的状态。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d23 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d23 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day23&quot;
+cd &quot;$HOME/.cka42/day23&quot;
+k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deploy web --image=nginx:alpine --replicas=2
+k expose deployment web --port=8080 --target-port=80
+k rollout status deploy/web --timeout=180s
+k run client --image=busybox:1.36 -- sleep 3600
+k wait --for=condition=Ready pod/client --timeout=120s
+k exec client -- wget -qO- http://web:8080
+k patch svc web -p &#x27;{&quot;spec&quot;:{&quot;type&quot;:&quot;NodePort&quot;}}&#x27;
+k get svc web -o wide
+k patch svc web -p &#x27;{&quot;spec&quot;:{&quot;type&quot;:&quot;LoadBalancer&quot;}}&#x27;
+k get svc web</pre></div><section><h2>验收与项目</h2><div class="call">响应来自 nginx，NodePort 分配了额外端口。在没有 LB 实现的 kind 中外部地址通常为 pending。</div><p>为内部 API、开发调试和公网入口分别选择暴露方式并说明限制。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　Service 会帮你把容器内进程改成监听 8080 吗？</summary>不会，应用监听由进程配置，targetPort 要与其一致。</details><details><summary>02　Service 没有 selector 时一定不可用吗？</summary>可以配合手工维护的 EndpointSlice 指向合适的后端。</details><details><summary>03　容器声明了 containerPort 就会打开监听吗？</summary>不会，监听由应用进程建立。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>客户端访问 8080，应用只监听 80，怎样连接？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day22/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day24/tutorial.html">下一天 →</a></footer></body></html>

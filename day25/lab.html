@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · Ingress 与 Gateway API · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="25" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 25　/　WEEK 4　·　150 分钟　·　kind</div><h1>Ingress 与 Gateway API</h1><p>HTTPRoute 已创建，为什么访问域名仍没有响应？</p></div><h2>实验任务</h2><p>需要 Helm。专用 kind 上安装 Gateway API 标准 CRD 和 Traefik。使用不同 Host 创建两条路线。最后一行保持运行，在新终端按验收栏验证。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d25 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d25 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day25&quot;
+cd &quot;$HOME/.cka42/day25&quot;
+k get pods</pre></div></details><p class="note">这项实验会安装集群级扩展。只在专用 kind 中执行，保留到整套课程结束。首次使用先在环境准备中安装 Helm。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml
+helm repo add cka-traefik https://traefik.github.io/charts
+helm repo update cka-traefik
+helm upgrade --install edge cka-traefik/traefik --version 43.3.1 -n d25 --kube-context kind-cka-lab --set providers.kubernetesGateway.enabled=true --set gateway.enabled=false --set gatewayClass.enabled=false --set ingressClass.name=traefik --set service.type=ClusterIP --wait
+k get gatewayclass,ingressclass
+k create deploy web --image=nginx:alpine
+k expose deploy web --port=80
+k rollout status deploy/web --timeout=150s
+k create ingress old --class=traefik --rule=&#x27;old.test/*=web:80&#x27;
+k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: traefik}
+spec: {controllerName: traefik.io/gateway-controller}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: front}
+spec:
+  gatewayClassName: traefik
+  listeners: [{name: web, protocol: HTTP, port: 8000}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: site}
+spec:
+  parentRefs: [{name: front}]
+  hostnames: [new.test]
+  rules:
+  - backendRefs: [{name: web, port: 80}]
+YAML
+k describe httproute site
+k get gateway front -o yaml
+k port-forward svc/edge-traefik 18080:80</pre></div><section><h2>验收与项目</h2><div class="call">新终端分别执行 curl -H 'Host: new.test' http://127.0.0.1:18080 和 curl -H 'Host: old.test' http://127.0.0.1:18080。两次均应返回网页。若类名不同按实际输出替换，核对 web entryPoint 端口和条件。Ctrl+C 结束。</div><p>交付两条请求路径，注明 Host、监听器、业务 Service 和后端 Pod。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　为什么监听器为 8000 而转发到 Service 的 80？</summary>Traefik 的 web 容器入口默认 8000，由其 Service 的 80 映射；业务 Service 又是另一跳。</details><details><summary>02　跨命名空间引用后端还需检查什么？</summary>目标命名空间的 ReferenceGrant 是否允许该引用，另核对监听器允许的路由范围。</details><details><summary>03　引用 Service 时写 targetPort 还是 port？</summary>backendRefs.port 选择 Service 的 port，即使容器监听另一端口。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>HTTPRoute 已创建，为什么访问域名仍没有响应？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day24/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day26/tutorial.html">下一天 →</a></footer></body></html>

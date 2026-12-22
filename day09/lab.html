@@ -1,0 +1,33 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · DaemonSet 与 StatefulSet · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="9" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 09　/　WEEK 2　·　75 分钟　·　kind</div><h1>DaemonSet 与 StatefulSet</h1><p>采集节点日志和部署有稳定身份的数据库该怎样选？</p></div><h2>实验任务</h2><p>观察系统 DaemonSet，再创建两个有序副本。删除序号 0 并对比名字和 UID。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d09 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d09 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day09&quot;
+cd &quot;$HOME/.cka42/day09&quot;
+k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl --context kind-cka-lab -n kube-system get ds -o wide
+k apply -f - &lt;&lt;&#x27;YAML&#x27;
+apiVersion: v1
+kind: Service
+metadata: {name: peer}
+spec: {clusterIP: None, selector: {app: db}, ports: [{port: 80}]}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: peer
+  replicas: 2
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers: [{name: web, image: &#x27;nginx:alpine&#x27;}]
+YAML
+k rollout status sts/db --timeout=180s
+k get pods -o custom-columns=NAME:.metadata.name,UID:.metadata.uid
+k delete pod db-0
+k get pods -o custom-columns=NAME:.metadata.name,UID:.metadata.uid</pre></div><section><h2>验收与项目</h2><div class="call">仍然有 db-0 和 db-1，重建的 db-0 UID 改变。若第二个没有创建，先检查第一个是否 Ready。</div><p>给日志采集、无状态网页和有序服务各选一个控制器并解释。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　增加一个节点会自动给这个 StatefulSet 多一个副本吗？</summary>不会，它按 replicas 决定数量。DaemonSet 则会评估新增节点是否符合条件。</details><details><summary>02　db-0 在同一个名字空间内的稳定服务域名是什么？</summary>就绪后可通过 db-0.peer 访问，完整域名还包含命名空间和集群域。</details><details><summary>03　没有 volumeClaimTemplates 能推断数据持久吗？</summary>不能，必须核对实际挂载来源和使用的后端。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>采集节点日志和部署有稳定身份的数据库该怎样选？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day08/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day10/tutorial.html">下一天 →</a></footer></body></html>

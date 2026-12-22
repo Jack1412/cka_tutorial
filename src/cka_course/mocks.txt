@@ -1,0 +1,24 @@
+A
+10|在 d36 创建 api Deployment，运行 nginx:alpine 三副本，每个容器请求 50m CPU 和 32Mi 内存。|k get deploy api -o yaml 查看 requests 和 availableReplicas=3，两项各 5 分。
+10|为 api 创建同名 ClusterIP，入口 8080 指向 80，临时客户端得到欢迎页。|k get svc api 核实端口 4 分，k logs check 有页面 6 分。
+8|创建 theme 配置，MODE=blue，注入 api 的环境变量，等待滚动结束。|k exec deploy/api -- printenv MODE 输出 blue 4 分，k get deploy api -o yaml 中通过 configMap 引用 4 分。
+10|创建 audit 账号，只允许 get 和 list 本空间的 pods，验证不能删除。|Role、RoleBinding 各 3 分。k auth can-i list pods --as=system:serviceaccount:d36:audit 为 yes，delete 为 no，各 2 分。
+8|创建每小时第 15 分钟运行的 CronJob tick，用 busybox:1.36 打印日期，禁止任务重叠。|k create cronjob tick --image=busybox:1.36 --schedule='15 * * * *' -- date 得 5 分。k patch cronjob tick -p '{"spec":{"concurrencyPolicy":"Forbid"}}' 后查看 spec，3 分。
+10|创建 100Mi RWO 的 standard 声明 disk，挂到名为 reader 的 Pod 的 /data，写入 ok。|用第 27 天的 reader.yaml，调整容量和空间。k get pvc disk 为 Bound 4 分，k exec reader -- cat /data/result 输出 ok 6 分。
+8|让一个名为 pinned 的 Pod 只能落在 Linux 节点，用 nodeSelector，要求 Ready。|k run pinned --image=nginx:alpine --overrides='{"spec":{"nodeSelector":{"kubernetes.io/os":"linux"}}}'，选择器和就绪各 4 分。
+10|写 policy.yaml，仅允许同名字空间 role=client 的 Pod 访问 app=api 的 TCP 80 入站。不应用到当前集群。|参照第 26 天，目标选择器、来源、端口、policyTypes 各 2 分。k apply --dry-run=server -f policy.yaml 通过得 2 分。不能据此宣称已验证隔离。
+8|一次性生成 api 副本名与所在节点的两列清单，存为 nodes.txt，不含标题。|k get pod -l app=api -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName --no-headers > nodes.txt，三条副本 4 分，两列无标题 4 分。
+10|将 api 镜像更新为 nginx:cka-bad，保存一条报错后恢复上一个版本。|k set image deploy/api nginx=nginx:cka-bad 后保存 describe 事件 4 分，k rollout undo deploy/api 并验证三副本恢复 6 分。
+8|写出 kubeadm 同 minor 维护顺序，并解释 PDB 阻止排空时的决定。|先评估快照和升级计划，控制面优先，再逐工作节点升级并 uncordon，每点 2 分；不强制绕过 PDB，恢复可用副本再继续 2 分。
+B
+10|保留 store Deployment 的 UID，修正镜像为 nginx:alpine 并恢复两个可用副本。|k set image 及 k scale 后核对 UID 与记录一致 4 分，两个副本 Ready 6 分。
+10|保留 store Service 和入口 9000，让客户端 buyer 通过服务名取得首页。|原 Service UID 和 port 保留 4 分，targetPort=80 并验证 k logs buyer 有响应 6 分。
+8|创建 checksum Job，用 busybox:1.36 输出 verified 并正常结束。|k get job checksum 完成 4 分，k logs job/checksum 输出 verified 4 分。
+10|为 store 添加 HTTP 就绪探针，路径 /，容器端口 80，周期 5 秒。|参照第 14 天修改模板，探针三项正确 6 分，k rollout status deploy/store 成功 4 分。
+10|创建 store 的 HPA，最少 2、最多 5、副本 CPU 目标 60%，设置请求量 100m。|k set resources deploy/store --requests=cpu=100m 得 4 分，k autoscale deploy store --min=2 --max=5 --cpu=60% 后 spec 正确 6 分。无指标另记录。
+10|创建 inspector 账号，允许 get pods 和 get pods/log，不能访问 Secret。|k create role inspect --verb=get --resource=pods,pods/log 再绑定 6 分，模拟该身份验证日志 yes 和 Secret no 各 2 分。
+8|生成名为 store-route 的 HTTPRoute 文件，引用同空间 front，域名 shop.test 指向正确 Service 入口。|按第 25 天结构填写 parentRefs、hostnames、backendRefs 和 port=9000，各 2 分。未装 CRD 时只评清单。
+10|生成 requests.yaml，声明 1Gi RWO 的 PVC，明确不使用动态供给，绑定假定存在的 PV cache-pv。|spec.storageClassName 为空字符串、volumeName 为 cache-pv 各 3 分。accessModes 和 resources.requests.storage 各 2 分。只验文件。
+8|导出本空间 Pod 名与 phase 到 phases.txt，并找出已完成的 Job Pod。|k get pods -o custom-columns=NAME:.metadata.name,PHASE:.status.phase > phases.txt 得 4 分，checksum 对应 Succeeded 4 分。
+8|在不停止控制面的情况下写出 API 失联的本机取证步骤，含 4 类证据。|对照第 32 天。客户端地址、6443 监听、CRI 容器日志、kubelet 日志各 2 分。
+8|给 store 增加一个来源为 Secret 的 DEMO_TOKEN 环境变量，仅用训练值，验证存在且不输出内容。|k create secret generic sample --from-literal=DEMO_TOKEN=fake 再 k set env deploy/store --from=secret/sample，共 5 分。等待 rollout 后 k exec deploy/store -- sh -c 'test -n "$DEMO_TOKEN"' 得 3 分。

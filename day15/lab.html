@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 准备两台 kubeadm 节点 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="15" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 15　/　WEEK 3　·　150 分钟　·　虚拟机</div><h1>准备两台 kubeadm 节点</h1><p>kubelet 一直重启，一定是安装失败吗？</p></div><h2>实验任务</h2><p>仅在两台新虚拟机分别执行。确认没有需要保留的 containerd 配置，关闭本次启动的 swap，若重启要再次检查。使用 containerd 1.x 和同一小版本组件。</p><div class="note">仅限第 15 天的一次性虚拟机。核对 hostname、上下文和快照。不同主机的命令分段执行。禁止在宿主机、共享或生产环境操作。</div><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre>hostname
+ip -br a
+swapon --show
+sudo swapoff -a
+sudo modprobe overlay
+sudo modprobe br_netfilter
+printf &#x27;overlay\nbr_netfilter\n&#x27; | sudo tee /etc/modules-load.d/cka.conf
+printf &#x27;net.ipv4.ip_forward=1\nnet.bridge.bridge-nf-call-iptables=1\nnet.bridge.bridge-nf-call-ip6tables=1\n&#x27; | sudo tee /etc/sysctl.d/99-cka.conf
+sudo sysctl -p /etc/sysctl.d/99-cka.conf
+sudo apt-get update
+sudo apt-get install -y containerd curl gpg ca-certificates
+sudo mkdir -p /etc/containerd /etc/apt/keyrings
+containerd config default | sed &#x27;s/SystemdCgroup = false/SystemdCgroup = true/&#x27; | sudo tee /etc/containerd/config.toml &gt;/dev/null
+sudo systemctl restart containerd
+repo=https://pkgs.k8s.io/core:/stable:/v1.37/deb
+curl -fsSL &quot;$repo/Release.key&quot; | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes.gpg
+echo &quot;deb [signed-by=/etc/apt/keyrings/kubernetes.gpg] $repo/ /&quot; | sudo tee /etc/apt/sources.list.d/kubernetes.list
+sudo apt-get update
+apt-cache madison kubeadm
+sudo apt-get install -y kubeadm=1.37.3-1.1 kubelet=1.37.3-1.1 kubectl=1.37.3-1.1
+sudo apt-mark hold kubeadm kubelet kubectl
+sudo systemctl enable --now kubelet
+sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock info | head</pre></div><section><h2>验收与项目</h2><div class="call">两机主机名、MAC、产品 UUID 都应不同，containerd 正常，CRI 可响应。若软件源缺少指定版本，先选同一 minor 内现有的两个连续补丁版本并同步调整第 16、18 天。</div><p>保存两台机器的资源、地址、版本和快照名称，凭据不入笔记。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　为什么不直接在日常电脑运行这些命令？</summary>会改变系统运行时、内核参数和软件源，可能影响已有容器。</details><details><summary>02　运行时与 kubelet 的 cgroup 驱动为什么要一致？</summary>两者需要对资源层级和进程归属有一致理解，避免资源管理异常。</details><details><summary>03　新虚拟机重启后 kubelet 报 swap，先核对什么？</summary>swapon --show 检查是否自动重新启用，实验机按计划重新禁用或配置支持的交换策略。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>kubelet 一直重启，一定是安装失败吗？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day14/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day16/tutorial.html">下一天 →</a></footer></body></html>

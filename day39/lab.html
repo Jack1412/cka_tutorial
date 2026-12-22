@@ -1,0 +1,18 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 速度训练 · 从空白生成清单 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="39" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 39　/　WEEK 6　·　90 分钟　·　kind</div><h1>速度训练 · 从空白生成清单</h1><p>如何在 5 分钟内产出一份可验证的 YAML？</p></div><h2>实验任务</h2><p>独立完成三轮，每轮记录首次成功的时间。第三轮把目标副本改为 3，不看答案输出容器名和镜像。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d39 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d39 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day39&quot;
+cd &quot;$HOME/.cka42/day39&quot;
+k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create deploy speed --image=nginx:alpine --replicas=2 --dry-run=client -o yaml &gt; speed.yaml
+k explain deployment.spec.template.spec.containers.resources
+k apply --dry-run=server -f speed.yaml
+k apply -f speed.yaml
+k rollout status deploy/speed --timeout=150s
+k get pods -o jsonpath=&#x27;{range .items[*]}{.metadata.name}{&quot; &quot;}{.spec.containers[0].image}{&quot;\n&quot;}{end}&#x27;
+k scale deploy speed --replicas=3
+k rollout status deploy/speed --timeout=120s</pre></div><section><h2>验收与项目</h2><div class="call">输出每行一个 Pod 和镜像，最终 3 个可用副本。YAML 字段报错时先核对缩进与对象层级。</div><p>把三轮用时和最容易写错的五个字段整理成卡片。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　本地 dry-run 能发现服务端策略拒绝吗？</summary>不能，服务端 dry-run 才能经过对应的 API 处理和支持 dry-run 的准入链路。</details><details><summary>02　怎样获得比普通 get 更多的节点信息？</summary>使用 get pods -o wide 或 JSONPath 提取 spec.nodeName。</details><details><summary>03　命令成功返回和服务可用之间还差什么？</summary>控制器创建、调度、容器启动和就绪判定都有可能尚未完成。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>如何在 5 分钟内产出一份可验证的 YAML？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day38/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day40/tutorial.html">下一天 →</a></footer></body></html>

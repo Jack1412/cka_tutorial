@@ -1,0 +1,18 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 用 RBAC 验证最小权限 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="19" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 19　/　WEEK 3　·　75 分钟　·　kind</div><h1>用 RBAC 验证最小权限</h1><p>只能让值班账号看 Pod 和日志，如何证明它不能删？</p></div><h2>实验任务</h2><p>用管理员模拟实验 ServiceAccount，执行正向和反向权限测试。</p><details open><summary>先进入今日独立实验空间</summary><p>首次使用请先按 <a href="../index.html#setup">环境准备</a> 创建 cka-lab。每次新开 Bash 先运行以下命令。k 是限定上下文和命名空间的函数。若已有同名资源，先检查再决定是否重做。</p><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/config&quot;
+kubectl --context kind-cka-lab get nodes
+kubectl --context kind-cka-lab create namespace d19 --dry-run=client -o yaml | kubectl --context kind-cka-lab apply -f -
+k(){ kubectl --context kind-cka-lab -n d19 &quot;$@&quot;; }
+mkdir -p &quot;$HOME/.cka42/day19&quot;
+cd &quot;$HOME/.cka42/day19&quot;
+k get pods</pre></div></details><div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>k create serviceaccount reader
+k create role read-pods --verb=get,list,watch --resource=pods,pods/log
+k create rolebinding allow-read --role=read-pods --serviceaccount=d19:reader
+who=system:serviceaccount:d19:reader
+k auth can-i list pods --as=&quot;$who&quot;
+k auth can-i get pods --subresource=log --as=&quot;$who&quot;
+k auth can-i delete pods --as=&quot;$who&quot;
+kubectl --context kind-cka-lab -n default auth can-i list pods --as=&quot;$who&quot;</pre></div><section><h2>验收与项目</h2><div class="call">预期 yes、yes、no、no。若无法模拟身份，确认当前实验管理员拥有 impersonate 权限。</div><p>交付主体、资源、动词、范围四列权限矩阵。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　读取日志为何可能比查看 Pod 需要更多权限？</summary>日志请求访问 pods/log 子资源，可能暴露业务内容，需单独授权。</details><details><summary>02　怎样复用一个角色给三个 Namespace？</summary>定义一个 ClusterRole，分别创建三个 RoleBinding 指向它。</details><details><summary>03　有一个 RoleBinding 后请求仍被拒绝先比对什么？</summary>比对主体的名字空间与名称、roleRef、资源和动词，确认请求的目标空间。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>只能让值班账号看 Pod 和日志，如何证明它不能删？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day18/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day20/tutorial.html">下一天 →</a></footer></body></html>

@@ -1,0 +1,27 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>实验 · 安全升级与节点维护 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script></head>
+<body data-day="18" data-part="lab"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero"><div class="tag">DAY 18　/　WEEK 3　·　120 分钟　·　虚拟机</div><h1>安全升级与节点维护</h1><p>只升级 kubectl，集群版本会变化吗？</p></div><h2>实验任务</h2><p>先拍两机快照，仅限上两天的空闲虚拟机。按标签切换终端；若 drain 受阻先调查，不强制删除数据。</p><div class="note">仅限第 15 天的一次性虚拟机。核对 hostname、上下文和快照。不同主机的命令分段执行。禁止在宿主机、共享或生产环境操作。</div><div class="terminal"><div class="row">BASH 请按标注分段操作</div><pre># [cka-cp]
+kubectl get pdb -A
+sudo apt-get update
+sudo apt-get install -y --allow-change-held-packages kubeadm=1.37.4-1.1
+sudo kubeadm upgrade plan
+sudo kubeadm upgrade apply v1.37.4
+kubectl drain cka-cp --ignore-daemonsets
+sudo apt-get install -y --allow-change-held-packages kubelet=1.37.4-1.1 kubectl=1.37.4-1.1
+sudo systemctl daemon-reload
+sudo systemctl restart kubelet
+kubectl uncordon cka-cp
+kubectl drain cka-w1 --ignore-daemonsets
+# [cka-w1]
+sudo apt-get update
+sudo apt-get install -y --allow-change-held-packages kubeadm=1.37.4-1.1
+sudo kubeadm upgrade node
+sudo apt-get install -y --allow-change-held-packages kubelet=1.37.4-1.1 kubectl=1.37.4-1.1
+sudo systemctl daemon-reload
+sudo systemctl restart kubelet
+# [cka-cp]
+kubectl uncordon cka-w1
+kubectl get nodes
+kubectl version
+kubectl get pods -A</pre></div><section><h2>验收与项目</h2><div class="call">API Server 和两个 kubelet 都为目标补丁版本，两节点 Ready 且无 SchedulingDisabled。若失败，停止下一节点升级并按快照恢复。</div><p>交付升级前检查、执行顺序、停止条件与恢复方案。</p><label>记录实际结果、证据和偏差（不要粘贴任何凭据）<textarea aria-label="记录实际结果、证据和偏差（不要粘贴任何凭据）" data-save="evidence" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>闭卷小测</h2><p>先口头作答，再展开核对。</p><details><summary>01　为什么 drain 后仍能看到部分 Pod？</summary>DaemonSet Pod 被明确忽略，静态 Pod 对应的镜像对象也不能通过普通驱逐迁走。</details><details><summary>02　PDB 的 disruptionsAllowed=0 意味什么？</summary>正常的自愿驱逐可能被拒绝，需先恢复可用性或安排维护窗口。</details><details><summary>03　直接删除 PDB 能恢复服务吗？</summary>删除约束不会产生健康副本，还可能扩大中断。先检查容量、探针与更新状态。</details><label>我曾经以为… 现在根据… 修正为…<textarea aria-label="我曾经以为… 现在根据… 修正为…" data-save="mistake" placeholder="先合上资料，用自己的话写下来…"></textarea></label></section>
+<section><h2>费曼复述 · 90 秒</h2><p>只升级 kubectl，集群版本会变化吗？ 假设听众从没用过 Kubernetes。用一个例子、一条观察和一个例外回答。讲不清的词，回到<a href="tutorial.html">教程</a>查证，再讲一次。</p><label>第二版解释与明天的回忆问题<textarea aria-label="第二版解释与明天的回忆问题" data-save="teach" placeholder="先合上资料，用自己的话写下来…"></textarea></label><p><label><input type="checkbox" data-save="done"> 我能独立完成实验、展示证据并解释原因</label></p></section><p id="notice" class="tip"></p></main><footer><a href="../day17/tutorial.html">← 前一天</a><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day19/tutorial.html">下一天 →</a></footer></body></html>
