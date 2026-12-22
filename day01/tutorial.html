@@ -1,145 +1,762 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>从一条命令看懂集群 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="day01.css"><script defer src="day01.js"></script></head>
-<body data-day="1" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero" id="top"><div class="tag">DAY 01　/　架构课　·　阅读 40 分钟 + 实验 50 分钟</div><h1>从一条命令看懂 Kubernetes</h1><p>你只说了一次“我要两个副本”。半小时后，你已经关闭终端，谁还记得这个要求？一个 Pod 消失后，谁又去补位？</p><a class="btn" href="#start">从一个问题开始 ↓</a>　<a href="lab.html">直接进实验 →</a></div>
-<div class="pill"><a href="#why">01 从 Docker 出发</a><a href="#loop">02 推演副本变化</a><a href="#map">03 架构全图</a><a href="#control">04 控制平面</a><a href="#worker">05 节点</a><a href="#net">06 网络</a><a href="#trace">07 请求全过程</a><a href="#diagnose">08 排障练习</a></div>
-<section id="start"><small>先别往下看 · 2 分钟</small><h2>给自己出一道题</h2>
-<p>假设你负责一个模型推理服务。现在有两个副本 A 和 B。你想暂时只保留一个，直接删除 A。过了一会儿，监控里却出现了 B 和 C。有人怀疑是 Docker 自动重启了 A，你认同吗？需要什么证据才能分辨？</p>
-<label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
-<p class="tip">先写三句话。今天结束时，试着画出一张图，让一位会用 Docker 的同事也能回答这个问题。第一次下载镜像的时间另计。</p></section>
-<section id="why"><h2>01　从一台 Docker 主机到一组机器</h2>
-<p>在一台服务器上启动网页很直接。假设 Docker 已经安装，你知道在哪台机器执行命令，也知道浏览器该访问哪个端口。下面是用来比较的示例，今天不用执行。</p>
-<samp class="sample">docker run -d --name web -p 127.0.0.1:8080:80 nginx:alpine</samp>
-<p>Docker 的重启策略可以处理一部分本机故障。现在把问题放大一点。你有 20 台服务器，希望一直有两个推理实例，升级时逐个替换，某台机器失联时还能在其他可用节点补位。你需要有人保存目标、持续观察实际情况、决定去哪里运行，还要让客户端找到活着的实例。</p>
-<p>Kubernetes 把这些工作分给一组相互配合的程序。管理员可以声明要运行的镜像、数量和资源条件。只要集群仍有合适的容量，系统就会持续尝试把现实调整到你写下的目标。</p>
-<h3>先分清四个容易混淆的名词</h3>
-<table><tr><th>对象</th><th>它代表什么</th><th>在今天的实验中</th></tr>
-<tr><td>Node</td><td>能运行工作负载的机器，可以是物理机、虚拟机，也可以是 kind 模拟的节点。</td><td>一个 Docker 容器充当节点。</td></tr>
-<tr><td>Pod</td><td>一起被调度的一组容器，共享网络命名空间，通常拥有一个 Pod IP。</td><td>两个 Pod，每个运行一个 nginx 容器。</td></tr>
-<tr><td>ReplicaSet</td><td>记录一组 Pod 的目标数量和模板。对应的控制器负责补缺与缩减。</td><td>稳定时维护两个符合条件的 Pod。</td></tr>
-<tr><td>Deployment</td><td>声明应用版本和副本数，借助 ReplicaSet 完成更新与回滚。</td><td>你直接创建的对象叫 web。</td></tr></table>
-<div class="call"><b>用一个反例检查理解。</b> 同一 Pod 可以同时运行推理容器和日志采集容器。若部署两个这样的 Pod，正常情况下会有四个普通业务容器，却只有两个调度单位。它们不一定分别落在两台机器上。</div>
-<h3>把熟悉的训练任务翻译成 Kubernetes 问题</h3>
-<p>如果你平时使用 Fuyao，可以用下面的场景建立联系。这里比较的是任务需求，具体平台还可能有队列、配额和自定义控制器，不能据此推断其内部实现。</p>
-<table><tr><th>你想知道</th><th>先在 Kubernetes 看哪里</th></tr>
-<tr><td>为什么训练任务还没分到卡？</td><td>看 Pod 的节点名、资源请求和调度事件。单机资源碎片、队列策略和可用容量是不同问题。</td></tr>
-<tr><td>镜像拉下来了吗？</td><td>看 Pod 事件里的 Pulling、Pulled 和失败详细信息。</td></tr>
-<tr><td>训练进程退出前打印了什么？</td><td>看容器日志。同一个 Pod 内的容器已经重启时，可尝试 logs --previous。</td></tr>
-<tr><td>训练完成还要补一个新实例吗？</td><td>有明确结束条件的训练常用 Job 或专用训练控制器。长期在线的无状态推理接口适合用 Deployment 举例。</td></tr></table></section>
-<section id="loop"><h2>02　谁还记得你要两个副本？</h2>
-<p>看看我们即将提交的对象。下面这份最小清单表达一个完整目标。暂时不必背 YAML，试着读出数量、选择条件和新 Pod 应使用的镜像。</p>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kubernetes 整体架构与本地环境搭建 · CKA 42</title><link rel="stylesheet" href="../assets/style.css"><script defer src="../assets/app.js"></script><link rel="stylesheet" href="day01.css"></head>
+<body data-day="1" data-part="tutorial"><nav><a href="../index.html">◈ CKA / 42</a><div class="row"><a href="tutorial.html">教程</a><a href="lab.html">实验</a><a href="../index.html#setup">环境准备</a></div></nav><main class="lesson"><div class="hero" id="start"><div class="tag">CKA DAY 1</div><h1>Kubernetes 整体架构与本地环境搭建</h1></div>
+<section>
+<p>从今天开始，我们按照之前制定的 6 周计划学习。我会采用 <strong>原理讲解 → 动手实验 → 现象分析 → 课后练习</strong> 的方式带你学习。</p>
+<p>考虑到你已经有 Linux、Docker、GPU 集群和深度学习训练经验，后面的课程会结合你熟悉的 Fuyao 任务调度场景来讲解。</p>
+<h2>今日学习目标</h2>
+<p>预计耗时 <strong>90 分钟</strong>，不包含镜像下载时间。</p>
+<table><tr><th>学习内容</th><th>时间</th></tr>
+<tr><td><a href="#why">Kubernetes 解决了什么问题</a></td><td>10 min</td></tr>
+<tr><td><a href="#map">Kubernetes 整体架构</a></td><td>25 min</td></tr>
+<tr><td><a href="#trace">理解 Pod 的完整创建流程</a></td><td>15 min</td></tr>
+<tr><td><a href="#setup-day1">搭建本地 Kubernetes 环境</a></td><td>15 min</td></tr>
+<tr><td><a href="#observe">观察集群</a>、<a href="#deploy">部署应用、自愈实验</a></td><td>20 min</td></tr>
+<tr><td><a href="#quiz">课后测试</a></td><td>5 min</td></tr></table>
+<p>你也可以先启动，让镜像下载和理论学习同时进行。</p>
+<p class="tip">原答中的个人工作目录和临时启动脚本仅适用于当时的机器。第四部分提供仓库版的启动方式。全文沿用原答的 cka-day1 集群和 day1 命名空间；<a href="lab.html">独立实验手册</a>使用 cka-lab 和 d01。任选一套从头执行即可。</p></section>
+<section id="why"><h2>第一部分：为什么需要 Kubernetes</h2>
+<h3>1.1 从 Docker 说起</h3>
+<p>假设你现在有一个深度学习推理服务，已经打包成 Docker 镜像。</p>
+<p>你可以直接运行：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>docker run -d \
+  --name inference \
+  --gpus all \
+  -p 8080:8080 \
+  inference:v1</pre></div>
+<p>单机跑一个服务非常简单。</p>
+<p>但如果你的业务规模扩大了呢？</p>
+<p>假设现在有：</p>
+<ul><li>100 台 GPU 服务器</li><li>800 张 GPU</li><li>200 个训练任务</li><li>50 个推理服务</li><li>多个团队共享资源</li></ul>
+<p>你会遇到一系列问题。</p>
+<table><tr><th>问题</th><th>Kubernetes 提供的机制</th></tr>
+<tr><td>任务应该运行在哪台机器？</td><td>Scheduler</td></tr>
+<tr><td>如何确保任务获得所需资源？</td><td>Resources</td></tr>
+<tr><td>容器异常退出怎么办？</td><td>RestartPolicy、控制器</td></tr>
+<tr><td>机器宕机怎么办？</td><td>节点管理、重新创建 Pod</td></tr>
+<tr><td>如何让多个服务互相访问？</td><td>Service、DNS</td></tr>
+<tr><td>如何实现应用版本升级？</td><td>Deployment</td></tr>
+<tr><td>如何管理共享存储？</td><td>PV、PVC</td></tr>
+<tr><td>如何隔离不同团队？</td><td>Namespace、RBAC、ResourceQuota</td></tr>
+<tr><td>如何管理大量配置？</td><td>ConfigMap、Secret</td></tr></table>
+<p>Kubernetes，简称 K8s，就是用来管理这些复杂问题的容器编排系统。</p>
+<p>你可以暂时把它理解成一个<strong>管理多台服务器及其容器工作负载的分布式操作系统</strong>。</p>
+<h3 id="loop">1.2 Kubernetes 最核心的思想：声明式管理</h3>
+<p>这是今天最重要的知识点之一。</p>
+<p>假设你希望运行三个 nginx 容器。</p>
+<p>使用 Docker 时，你可能会这样操作：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>docker run -d nginx
+docker run -d nginx
+docker run -d nginx</pre></div>
+<p>如果其中一个容器消失了，你还需要额外的机制来保证三个实例持续存在。</p>
+<p>在 Kubernetes 里面，你可以直接声明：</p>
 <samp class="sample">apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: web
-  namespace: d01
+  name: nginx
 spec:
-  replicas: 2
+  replicas: 3
   selector:
     matchLabels:
-      app: web
+      app: nginx
   template:
     metadata:
       labels:
-        app: web
+        app: nginx
     spec:
       containers:
         - name: nginx
-          image: nginx:alpine</samp>
-<p><b>replicas</b> 决定要几个副本。<b>selector</b> 指出用什么标签识别这组工作负载。<b>template</b> 是新 Pod 的制作说明，其中的 labels 要与选择条件匹配。最外面的 spec 描述 Deployment，内层的 spec 描述 Pod，两个层次承担不同职责。</p>
-<p>提交成功后，你可以关掉 kubectl。目标保存在集群里。控制器通过 API 监听对象变化，把需要处理的对象放入工作队列，再读取最新状态，计算还缺什么并执行操作。这叫<b>协调（reconciliation）</b>。刚删除一个副本时出现短暂差距很正常，观察差距能否被消除才是关键。</p>
-<h3>先推演，再打开终端</h3>
-<div class="sim"><small>交互练习　/　仅在浏览器模拟</small><p>选一个动作。每次点“下一步”前，先说出你认为接下来会工作的组件。重置后试另一条路径。</p>
-<div aria-live="polite"><strong id="counts"></strong><div id="pods"></div><output id="reason"></output></div>
-<div class="row"><button id="remove">删除 Pod A</button><button id="scale">缩容到 1</button><button id="advance">下一步 →</button><button class="ghost" id="reset">重置</button></div>
-<noscript>删除 A 会补出 C，缩容到 1 后则只保留一个副本。启用 JavaScript 可分步推演。</noscript></div>
-<p class="tip">模型把异步事件拆成几步，省略了终止中的对象、重试和滚动更新。真实集群可能同时显示旧 Pod 正在退出和新 Pod 已开始启动。目标数、活跃对象数、就绪副本数可以暂时不同。</p>
-<details><summary>如果 B 还活着但一直没有就绪，控制器一定会再创建 D 吗？</summary><p>不会仅因未就绪就一直补副本。稳定模板下，ReplicaSet 已有两个活跃 Pod，即使只有一个 Ready，也可能不再创建。此时要找容器状态、探针和日志。若你把“维持副本数”解释成“保证有两个健康服务”，这个例子就是需要修正的地方。</p></details></section>
-<section id="map"><h2>03　先画出谁与谁通信</h2>
-<p>控制平面负责保存状态、做决定，节点负责运行容器。下面按职责分区，点击组件可以跳到对应讲解。今天只有一台 kind 节点，这两类职责都会在它上面出现。</p>
-<div class="arch" aria-label="控制平面与节点通信关系">
-<small>管理员的终端</small><b>　kubectl</b><em>↕ HTTPS 请求与响应</em>
-<div class="hub"><a href="#api">kube-apiserver　·　资源 API 的入口</a></div>
-<em>↕ 以下三个组件分别与 API Server 交换数据</em>
-<div class="trio"><div><a href="#etcd">etcd</a>持久保存状态</div><div><a href="#controller">控制器</a>协调副本与版本</div><div><a href="#scheduler">调度器</a>写入节点绑定</div></div>
-<em>节点上的 kubelet ↕ API Server　·　读取任务，汇报状态</em>
-<div class="node"><small>NODE　/　节点内部</small><div class="twins"><div><a href="#worker">kubelet → CRI → containerd</a>在本机运行容器</div><div><a href="#net">CNI 插件与 kube-proxy</a>连接 Pod 与服务入口</div></div>
-<div class="twins"><div>Pod A　·　nginx</div><div>Pod B　·　nginx</div></div></div>
-</div>
-<p><b>读图时用手指遮住 API Server。</b> 调度器现在怎样得知有新 Pod？kubelet 如何汇报就绪？两者都受影响。再看看节点上已经在运行的 nginx，它处理请求时通常不需要每次都访问 API Server。这解释了为什么管理操作失效和业务流量中断可以发生在不同时间。</p></section>
-<section id="control"><h2>04　控制平面如何分工</h2>
-<h3 id="api">4.1　kube-apiserver 接收你的请求</h3>
-<p>执行 <code>kubectl -n d01 get pods</code> 时，客户端根据 kubeconfig 选择集群地址和身份。忽略资源发现等附加请求，列出 Pod 的核心 HTTP 请求可以简写为：</p>
-<samp class="sample">GET /api/v1/namespaces/d01/pods</samp>
-<p>API Server 先确定调用者身份，再判断是否有权在 d01 列出 Pod。涉及创建或修改的请求还可能经过准入和校验，例如配额是否允许、字段是否合法。成功创建 Deployment 只说明声明已被接受，调度和容器启动仍在后面。</p>
-<div class="call">若命令直接返回 <code>Forbidden</code>，先看请求身份和权限。若命令成功，Pod 却报镜像不存在，就要把注意力转向节点拉取镜像的过程。两种故障发生在不同阶段。</div>
-<h3 id="etcd">4.2　etcd 记住了什么</h3>
-<p>etcd 是一致性键值存储，保存 Kubernetes API 资源的持久状态。Deployment 的副本要求、Pod 的节点绑定、上报的状态和 Secret 等都可能存放在里面。其他核心组件通常通过 API Server 读写资源。容器输出日志、镜像各层、训练样本和 GPU 显存不会因为创建了一个 Pod 就被复制进 etcd。</p>
-<p>假设推理服务使用一份 100 GB 的模型。集群可能保存“使用哪个镜像、挂载哪个卷”这份说明。模型文件仍留在镜像仓库、对象存储或卷中。因此一份 etcd 快照不能替代模型和业务文件的备份。</p>
-<details><summary>进阶问题 · 为什么 3 台 etcd 可以坏 1 台，2 台却不行？</summary><p>Raft 提交新写入需要多数派。2 个投票成员需要 2 票，3 个成员也只需 2 票，5 个成员需要 3 票。普通工作节点不会自动成为投票成员。今天的单节点集群适合看机制，无法验证控制面高可用。</p></details>
-<h3 id="controller">4.3　kube-controller-manager 里面有多位负责人</h3>
-<p>它在一个进程中运行多种控制器。创建 web 后，Deployment 控制器根据 Pod 模板创建或调整 ReplicaSet。ReplicaSet 控制器再逐个创建 Pod 对象。一个负责应用版本和各组规模，另一个负责具体补齐 Pod。</p>
-<samp class="sample">Deployment  web            期望 2
-└── ReplicaSet  web-7c9…   期望 2
-    ├── Pod  web-7c9…-a    UID 甲
-    └── Pod  web-7c9…-b    UID 乙</samp>
-<p>把镜像换成新版本，Deployment 通常要管理一组新的 ReplicaSet，逐渐把流量和副本从旧版移过去。只删旧模板下的一个 Pod，常见结果是同一个 ReplicaSet 补出一个新 Pod。实验会用 <code>ownerReferences</code> 还原这条关系，名字相似只能当线索。</p>
-<h3 id="scheduler">4.4　kube-scheduler 决定去哪里运行</h3>
-<p>调度器观察尚未绑定节点、由它负责调度的 Pod。先按资源请求、节点标签、污点和存储条件等排除不满足条件的节点。再对候选节点评分，最后通过 API 提交绑定。绑定结果可以在 Pod 的 <code>spec.nodeName</code> 里看到。</p>
-<p>假设设备插件已把 GPU 注册成可请求资源，某个训练 Pod 需要单机 8 张卡、16 核 CPU、64 GiB 内存。下面列的是扣除既有请求后的调度余量。</p>
-<table><tr><th>节点</th><th>CPU / 内存</th><th>GPU</th><th>结果</th></tr><tr><td>A</td><td>32 核 / 128 GiB</td><td>4</td><td>卡数不足</td></tr><tr><td>B</td><td>24 核 / 96 GiB</td><td>8</td><td>通过资源筛选</td></tr><tr><td>C</td><td>8 核 / 256 GiB</td><td>8</td><td>CPU 不足</td></tr></table>
-<p>若 B 还有不被容忍的专用污点，三台机器就都不符合条件。即使监控面板上的 GPU 利用率很低，也不能据此判断资源没有被其他任务申请。</p>
-<details><summary>换一道题 · 四台机器各剩 2 卡，为什么无法放下同一个 8 卡 Pod？</summary><p>节点绑定只有一个目标。一个 Pod 中的所有容器都要在同一节点运行。跨机方案要把工作拆成多个 Pod，还要由训练程序和控制器协调通信、启动和故障恢复。仅把 replicas 改成 4 不会让单机训练自动变成分布式训练。</p></details></section>
-<section id="worker"><h2>05　选定机器后，谁真正启动容器？</h2>
-<h3>5.1　kubelet 是节点上的常驻代理</h3>
-<p>假设调度器已经写下 <code>spec.nodeName=worker-b</code>。worker-b 的 kubelet 通过 API 看到了分配给自己的 Pod，它会协调挂载卷、准备 Pod 的运行环境、启动容器、执行健康检查，并不断汇报状态。调度器的工作到绑定就基本完成了，它不会 SSH 登录 worker-b 去启动 nginx。</p>
-<p>如果容器内的主进程退出，kubelet 可以根据重启策略在同一个 Pod 中重新启动容器。Deployment 的普通应用容器使用 Always 重启策略。反复失败会进入退避，下一次重启会等得更久。</p>
-<h3>5.2　containerd 负责容器生命周期</h3>
-<p>kubelet 通过标准化的容器运行时接口 CRI 向运行时发请求。以 containerd 为例，运行时会准备 Pod 沙箱、调用网络插件、拉取镜像，并借助 runc 等底层工具创建容器。容器的进程最终由 Linux 内核运行。</p>
-<div class="twins"><div><small>宿主机视角</small><h3>docker ps</h3><p>外层 Docker 运行一个充当节点的容器，名字类似 cka-lab-control-plane。</p></div><div><small>kind 节点视角</small><h3>crictl ps</h3><p>内层 containerd 管理控制面组件和 nginx 容器。crictl 通过 CRI 查看它们。</p></div></div>
-<p>你仍可以用 Docker 构建应用镜像，再由集群的 containerd 拉取。外层 Docker 镜像缓存与内层节点缓存是分开的。只在宿主机执行过 docker build，节点未必就能直接使用这个镜像。</p>
-<h3>5.3　谁来启动 Kubernetes 自己？</h3>
-<p>想象机器刚开机，API Server 还没启动，kubelet 自己又需要通过 API 获得任务。这个循环如何解开？在本课的 kubeadm / kind 布局下，kubelet 还会读取本地目录 <code>/etc/kubernetes/manifests/</code> 里的静态 Pod 清单，因此可以在 API 服务尚未可用时启动核心组件。</p>
-<samp class="sample">/etc/kubernetes/manifests/
-├── etcd.yaml
-├── kube-apiserver.yaml
-├── kube-controller-manager.yaml
-└── kube-scheduler.yaml</samp>
-<p>API 恢复后，kubelet 会为静态 Pod 创建可见的镜像 Pod（mirror Pod），所以你在 kube-system 中能看到这些名字。kubelet 和 containerd 本身通常由节点的系统服务管理，找它们要用 systemctl。实验中只读清单，不编辑或删除。</p>
-<h3>5.4　重启容器和替换 Pod，证据完全不同</h3>
-<table><tr><th>观察项</th><th>容器重启</th><th>删除并补建 Pod</th></tr><tr><td>谁主导</td><td>节点 kubelet 按重启策略处理</td><td>ReplicaSet 控制器创建替补对象</td></tr><tr><td>Pod UID</td><td>保持不变</td><td>全新 UID</td></tr><tr><td>RESTARTS</td><td>对应容器通常增加</td><td>新对象独立计数</td></tr><tr><td>emptyDir 数据</td><td>同一 Pod 生命周期内保留</td><td>新 Pod 不继承原卷</td></tr><tr><td>优先查证</td><td>lastState、logs --previous</td><td>新旧 UID、ReplicaSet 事件</td></tr></table></section>
-<section id="net"><h2>06　Pod 换了，客户端去哪里找它？</h2>
-<p>假设客户端昨天访问的是 10.244.0.8。今天 A 被替换，C 拿到了 10.244.0.12。若把 A 的 IP 写进每个调用方，你就要逐一修改配置。Kubernetes 的 Service 可以提供稳定名称和入口，后端名单由系统更新。</p>
-<div class="arch"><small>示例 · 已创建普通 ClusterIP Service 的情况下</small><p>客户端查询 web.d01.svc.cluster.local</p><em>↓ CoreDNS 返回 Service 地址</em><div class="hub"><b>Service　10.96.0.20:80</b></div><em>↓ 客户端发起连接，节点转发规则选定一个就绪后端</em><div class="twins"><div>Pod B<br>10.244.0.9:80</div><div>Pod C<br>10.244.0.12:80</div></div></div>
-<ul><li><b>CNI 插件</b>负责把 Pod 接入网络。例如配置网卡、地址和路由。具体跨节点实现由插件决定。</li><li><b>CoreDNS</b>回答名称查询。普通 ClusterIP Service 通常解析为服务 IP。DNS 查询完成之后，网页内容无需再经过 CoreDNS。</li><li><b>EndpointSlice</b>记录后端地址、端口和就绪条件。它是一份供其他组件读取的资源，不负责实际收发数据包。</li><li><b>kube-proxy</b>观察 Service 和 EndpointSlice，在节点上编程转发规则。流量通常由内核数据路径处理。有些网络实现也能替代 kube-proxy。</li></ul>
-<div class="call"><b>今天实验的边界：</b>我们先运行 <code>kubectl port-forward deployment/web</code>，它会选一个 Pod 建立临时隧道。看到欢迎页可以证明这条路径走通了。到第 6、7 天再用客户端 Pod 验证真正的 Service 和 DNS 路径。</div></section>
-<section id="trace"><h2>07　把整条请求从头走一遍</h2>
-<p>现在回到终端。先在脑中运行下面这条命令，等到实验页准备好 d01 后再真正执行。</p>
-<samp class="sample">kubectl --context kind-cka-lab -n d01 create deployment web &#92;
-  --image=nginx:alpine --replicas=2</samp>
-<ol class="timeline">
-<li><b>提交目标。</b> kubectl 根据参数构造 Deployment，请求 API Server 创建它。通过检查后，对象被持久化。终端可以先返回 created。</li>
-<li><b>创建版本。</b> Deployment 控制器观察到新对象，创建对应 ReplicaSet，设置它的副本目标。可查 ReplicaSet 的所有者。</li>
-<li><b>补足数量。</b> ReplicaSet 控制器发现活跃副本为 0，向 API 提交两个 Pod 对象。此时可以有 Pod 而还没有容器。</li>
-<li><b>选择机器。</b> 调度器分别给两个 Pod 找落点，提交绑定。Pod 事件可见 Scheduled，节点名不再为空。</li>
-<li><b>准备现场。</b> 目标节点上的 kubelet 协调准备卷与运行环境，运行时创建沙箱，网络插件为其接入网络。</li>
-<li><b>运行容器。</b> kubelet 请求运行时准备镜像并启动进程。镜像已缓存时可能直接复用。常见事件包括 Pulled、Created、Started。</li>
-<li><b>回报结果。</b> kubelet 提交 Pod 状态，各控制器分别汇总各自负责的对象状态。Deployment 的 READY 最终变成 2/2。没有配置业务探针时，这仍不足以证明业务请求成功。</li>
-<li><b>继续观察。</b> 半小时后你删除 A，已存在的 ReplicaSet 仍要求两个副本。协调会从补缺处继续，通常无需生成另一份 Deployment 或另一个版本。</li>
-</ol><p class="tip">这是一种便于理解的观察顺序。控制器各自监听 API，异步运行。两份 Pod 的事件会交错出现，事件还可能合并或过期，不要把它当成逐条调用的完整审计记录。</p></section>
-<section id="diagnose"><h2>08　用症状倒推卡在哪一步</h2>
-<p>遇到报错，先找最后一件已确认成功的事。下面每一行只给第一步排查方向，最终判断要靠实际事件。</p>
-<table><tr><th>你看到的现象</th><th>下一条命令</th><th>要回答的问题</th></tr>
-<tr><td>kubectl 连接失败</td><td><code>kubectl config current-context</code></td><td>目标正确吗？API 地址和端口可达吗？</td></tr>
-<tr><td>Deployment 已存在，没有副本</td><td><code>k describe deploy web</code><br><code>k get rs</code></td><td>有没有 ReplicaSet？是否有准入或配额错误？</td></tr>
-<tr><td>Pod 没有节点名</td><td><code>k describe pods</code></td><td>FailedScheduling 提到了资源、污点还是卷？</td></tr>
-<tr><td>已有节点名，ImagePullBackOff</td><td><code>k describe pods</code></td><td>镜像标签、网络或仓库认证哪里失败？</td></tr>
-<tr><td>CrashLoopBackOff</td><td><code>k logs Pod名 --previous</code></td><td>前一次进程退出前打印了什么？</td></tr>
-<tr><td>Running 却不能访问</td><td><code>k get pods -o wide</code><br><code>k get svc,endpointslice</code></td><td>应用就绪了吗？若已有服务，它是否找到正确端口的后端？</td></tr></table>
-<p class="tip">这里的 k 是实验页会定义的函数，只操作课程集群的 d01。用真实 Pod 名替换“Pod名”。</p>
-<h3>闭卷推演 · 目标 2，活跃 2，就绪 0</h3>
-<p>有人建议再执行一次 <code>scale --replicas=2</code>。你会照做吗？请先想两种互不相同的原因，给出能区分它们的观测。</p>
-<label>我还讲不清哪一步？准备用什么现象验证？<textarea aria-label="我还讲不清哪一步？准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
-<details><summary>展开推理过程</summary><p>设回 2 没有改变期望。先查 Pod 的 NODE。如果两个都没绑定，查看调度事件。如果已有节点名，检查容器是否在拉镜像、启动失败或未通过探针。再用对象状态和事件确认，避免从一个汇总数字直接猜根因。</p></details>
-<h3>按困惑选读</h3>
-<ul><li><a href="https://kubernetes.io/zh-cn/docs/concepts/overview/components/">Kubernetes 组件</a> · 读完能否在白纸上把组件放进控制面和节点？</li><li><a href="https://kubernetes.io/zh-cn/docs/concepts/architecture/controller/">控制器</a> 与 <a href="https://kubernetes.io/zh-cn/docs/concepts/workloads/controllers/replicaset/">ReplicaSet</a> · 为什么删 Pod 和改副本数的结果不同？</li><li><a href="https://kubernetes.io/zh-cn/docs/concepts/workloads/pods/pod-lifecycle/">Pod 的生命周期</a> · 同名、同 UID 和同一容器实例分别意味着什么？</li></ul>
-<div class="row"><a class="btn" href="lab.html">进入实验 · 拿证据回答开场问题 →</a><a href="#map">回看架构图</a></div></section>
+          image: nginx</samp>
+<p>现在不用记住所有 YAML 字段，先关注这一行：</p>
+<samp class="sample">replicas: 3</samp>
+<p>表示你希望始终有 3 个副本。</p>
+<p>Kubernetes 会持续比较期望状态和实际状态。</p>
+<samp class="sample">          <span class="han">期</span><span class="han">望</span><span class="han">状</span><span class="han">态</span> Desired State
+                 3 <span class="han">个</span> Pod
+                     │
+                     ▼
+             ┌──────────────┐
+             │  Controller  │◄─────────┐
+             │    <span class="han">控</span><span class="han">制</span><span class="han">器</span>    │          │
+             └──────┬───────┘          │
+                    │                  │
+              <span class="han">比</span><span class="han">较</span><span class="han">期</span><span class="han">望</span><span class="han">与</span><span class="han">实</span><span class="han">际</span>           │
+                    │                  │
+          ┌─────────┴─────────┐        │
+          ▼                   ▼        │
+     <span class="han">实</span><span class="han">际</span><span class="han">只</span><span class="han">有</span> 2 <span class="han">个</span>        <span class="han">实</span><span class="han">际</span><span class="han">有</span> 4 <span class="han">个</span>  │
+          │                   │        │
+       <span class="han">创</span><span class="han">建</span> 1 <span class="han">个</span>           <span class="han">删</span><span class="han">除</span> 1 <span class="han">个</span>   │
+          │                   │        │
+          └─────────┬─────────┘        │
+                    ▼                  │
+                <span class="han">实</span><span class="han">际</span> 3 <span class="han">个</span> ─────────────┘</samp>
+<p>这个过程叫作 <strong>Reconciliation（协调）</strong>，也叫控制循环。</p>
+<p>用伪代码描述：</p>
+<samp class="sample">while True:
+    # 获取用户声明的期望副本数量
+    desired = get_desired_replicas()
+
+    # 获取当前实际存在的活跃副本数量
+    current = get_current_replicas()
+
+    # 根据差异创建或删除副本
+    if current &lt; desired:
+        create_pods(desired - current)
+
+    elif current &gt; desired:
+        delete_pods(current - desired)</samp>
+<p>实际 Kubernetes 控制器主要通过事件监听和工作队列进行协调，这段代码帮助你理解基本思想。</p>
+<p><strong>整个 Kubernetes 架构都是围绕这个思想建立的。</strong></p>
+</section>
+<section id="map"><h2>第二部分：Kubernetes 整体架构</h2>
+<h3>2.1 先看全局</h3>
+<p>一个 Kubernetes 集群主要由两部分组成：</p>
+<ul><li><strong>Control Plane（控制平面）</strong>，负责集群管理、决策和调度。</li><li><strong>Worker Node（工作节点）</strong>，负责实际运行应用容器。</li></ul>
+<samp class="sample">                       <span class="han">用</span><span class="han">户</span> / <span class="han">管</span><span class="han">理</span><span class="han">员</span>
+                            │
+                         kubectl
+                            │ HTTPS
+                            ▼
+┌────────────────────────────────────────────────────────┐
+│                    Control Plane                       │
+│                                                        │
+│               ┌──────────────────┐                     │
+│               │  kube-apiserver  │                     │
+│               │   <span class="han">集</span><span class="han">群</span> API <span class="han">入</span><span class="han">口</span>  │                     │
+│               └────────┬─────────┘                     │
+│                        │                               │
+│       ┌────────────────┼────────────────┐              │
+│       ▼                ▼                ▼              │
+│  ┌─────────┐   ┌──────────────┐  ┌─────────────────┐   │
+│  │  etcd   │   │   Scheduler  │  │   Controller    │   │
+│  │<span class="han">状</span><span class="han">态</span><span class="han">存</span><span class="han">储</span> │   │   <span class="han">资</span><span class="han">源</span><span class="han">调</span><span class="han">度</span>   │  │     Manager     │   │
+│  └─────────┘   └──────────────┘  └─────────────────┘   │
+└────────────────────────────────────────────────────────┘
+                ▲                       ▲
+                │ API <span class="han">通</span><span class="han">信</span>              │ API <span class="han">通</span><span class="han">信</span>
+                ▼                       ▼
+┌─────────────────────────┐  ┌─────────────────────────┐
+│      Worker Node 1      │  │      Worker Node 2      │
+│                         │  │                         │
+│  kubelet                │  │  kubelet                │
+│  kube-proxy             │  │  kube-proxy             │
+│  containerd             │  │  containerd             │
+│  CNI <span class="han">网</span><span class="han">络</span><span class="han">插</span><span class="han">件</span>           │  │  CNI <span class="han">网</span><span class="han">络</span><span class="han">插</span><span class="han">件</span>           │
+│                         │  │                         │
+│  ┌────────┐ ┌────────┐  │  │  ┌────────┐ ┌────────┐  │
+│  │ Pod A  │ │ Pod B  │  │  │  │ Pod C  │ │ Pod D  │  │
+│  └────────┘ └────────┘  │  │  └────────┘ └────────┘  │
+└─────────────────────────┘  └─────────────────────────┘</samp>
+<p>今天需要重点掌握下面这些组件。</p>
+<table><tr><th>组件</th><th>中文理解</th><th>核心职责</th></tr>
+<tr><td>kube-apiserver</td><td>API 服务</td><td>接收和处理集群资源请求</td></tr>
+<tr><td>etcd</td><td>分布式数据库</td><td>保存集群状态</td></tr>
+<tr><td>kube-scheduler</td><td>调度器</td><td>决定 Pod 运行在哪台机器</td></tr>
+<tr><td>kube-controller-manager</td><td>控制器管理器</td><td>持续协调期望状态与实际状态</td></tr>
+<tr><td>kubelet</td><td>节点管理代理</td><td>确保本节点上的 Pod 正常运行</td></tr>
+<tr><td>containerd</td><td>容器运行时</td><td>管理镜像和容器生命周期</td></tr>
+<tr><td>kube-proxy</td><td>服务网络代理</td><td>实现 Service 网络转发</td></tr>
+<tr><td>CNI</td><td>容器网络接口</td><td>为 Pod 配置网络</td></tr>
+<tr><td>CoreDNS</td><td>DNS 服务</td><td>集群内部域名解析</td></tr></table>
+<p>参考：<a href="https://kubernetes.io/zh-cn/docs/concepts/overview/components/">Kubernetes 官方组件介绍</a></p>
+<p>下面逐个理解。</p>
+<h3>2.2 kube-apiserver：集群的统一入口</h3>
+<p><strong>重要程度：★★★★★</strong></p>
+<p>API Server 是 Kubernetes 控制平面的核心。</p>
+<p>你平时执行的所有 kubectl 操作，例如：</p>
+<samp class="sample">kubectl get pods
+
+kubectl get nodes
+
+kubectl apply -f deployment.yaml
+
+kubectl delete pod nginx</samp>
+<p>本质上都是向 API Server 发起 HTTP API 请求。</p>
+<p>例如：</p><samp class="sample">kubectl get pods</samp><p>大致对应：</p>
+<samp class="sample">GET /api/v1/namespaces/default/pods</samp>
+<p>整个过程：</p>
+<samp class="sample">kubectl
+   │
+   │ HTTPS Request
+   ▼
+kube-apiserver
+   │
+   ├── Authentication   <span class="han">身</span><span class="han">份</span><span class="han">认</span><span class="han">证</span>
+   ├── Authorization    <span class="han">权</span><span class="han">限</span><span class="han">检</span><span class="han">查</span>
+   ├── Admission        <span class="han">准</span><span class="han">入</span><span class="han">控</span><span class="han">制</span>（<span class="han">适</span><span class="han">用</span><span class="han">的</span><span class="han">请</span><span class="han">求</span>）
+   ├── Validation       <span class="han">资</span><span class="han">源</span><span class="han">校</span><span class="han">验</span>
+   │
+   ▼
+  etcd</samp>
+<p>API Server 通常监听 TCP 6443 端口。</p>
+<h4>其他组件如何通信？</h4>
+<p>例如 Scheduler 发现有新的 Pod 需要调度，会通过 API Server 读取和更新资源。</p>
+<samp class="sample">Scheduler ────────────┐
+                      │
+Controller Manager ───┤
+                      ├── API Server ─── etcd
+kubelet ──────────────┤
+                      │
+kubectl ──────────────┘</samp>
+<p>正常架构中，其他核心组件通过 API Server 访问集群资源。</p>
+<h4>如果 API Server 挂了会怎样？</h4>
+<p>通常会出现：</p>
+<ul><li><code>kubectl get pods</code> 执行失败。</li><li>无法提交新的 Deployment。</li><li>Scheduler 和 Controller 无法正常获取、更新集群状态。</li><li>已经运行的容器通常仍然能够继续运行。</li></ul>
+<p>这个现象很好地体现了控制平面和工作节点之间的职责划分。</p>
+<h3>2.3 etcd：集群的数据库</h3>
+<p><strong>重要程度：★★★★★</strong></p>
+<p>etcd 是一个强一致性的分布式键值数据库，使用 Raft 共识算法。</p>
+<p>它保存 Kubernetes 所管理的资源状态，例如：</p>
+<samp class="sample">/registry/
+├── pods/
+├── deployments/
+├── replicasets/
+├── services/
+├── secrets/
+├── configmaps/
+└── namespaces/</samp>
+<p>以上是简化后的示意结构。</p>
+<p>假设你提交了一个 Deployment：</p>
+<samp class="sample">metadata:
+  name: inference
+spec:
+  replicas: 8</samp>
+<p>这个资源的声明会被保存到 etcd。</p>
+<p>即使你执行完 kubectl 后关闭终端，Kubernetes 仍然知道你希望运行 8 个副本。</p>
+<h4>etcd 保存什么？</h4>
+<table><tr><th>内容</th><th>是否由 etcd 保存</th></tr>
+<tr><td>Deployment 配置</td><td>✅</td></tr><tr><td>Pod 资源状态</td><td>✅</td></tr><tr><td>Node 信息</td><td>✅</td></tr><tr><td>Service 配置</td><td>✅</td></tr><tr><td>Secret</td><td>✅</td></tr><tr><td>Docker 镜像文件</td><td>❌</td></tr><tr><td>模型权重文件</td><td>❌</td></tr><tr><td>容器内训练数据</td><td>❌</td></tr><tr><td>GPU 显存内容</td><td>❌</td></tr></table>
+<p>例如，你在训练一个 100GB 的模型，模型文件通常存放在共享存储或对象存储中，etcd 记录相关 Kubernetes 资源配置。</p>
+<h4>为什么生产环境常见 3 个 etcd 节点？</h4>
+<p>因为 etcd 需要多数节点达成共识。</p>
+<table><tr><th>etcd 节点数量</th><th>最低可用节点</th><th>能容忍的节点故障数</th></tr><tr><td>1</td><td>1</td><td>0</td></tr><tr><td>2</td><td>2</td><td>0</td></tr><tr><td>3</td><td>2</td><td>1</td></tr><tr><td>5</td><td>3</td><td>2</td></tr><tr><td>7</td><td>4</td><td>3</td></tr></table>
+<p>后续我们学习集群高可用时会进一步展开。</p>
+<h3>2.4 kube-scheduler：资源调度器</h3>
+<p><strong>重要程度：★★★★★</strong></p>
+<p>这个组件和你现在的 GPU 训练工作关系最密切。</p>
+<p>Scheduler 的核心任务是：</p>
+<div class="call">为尚未分配节点的 Pod 选择一个合适的 Node。</div>
+<p>假设集群有三台机器。</p>
+<table><tr><th>节点</th><th>可分配 CPU 余量</th><th>可分配内存余量</th><th>可分配 GPU 余量</th></tr><tr><td>Node A</td><td>32 核</td><td>128GB</td><td>4</td></tr><tr><td>Node B</td><td>64 核</td><td>256GB</td><td>8</td></tr><tr><td>Node C</td><td>128 核</td><td>512GB</td><td>2</td></tr></table>
+<p>现在提交一个任务：</p>
+<samp class="sample">resources:
+  requests:
+    cpu: "16"
+    memory: 64Gi
+  limits:
+    nvidia.com/gpu: 8</samp>
+<p>假设各节点均已正确安装 GPU Device Plugin。</p>
+<p>Scheduler 会进行类似下面的处理：</p>
+<samp class="sample">             <span class="han">新</span><span class="han">创</span><span class="han">建</span><span class="han">的</span> Pod
+              <span class="han">需</span><span class="han">要</span> 8 GPU
+                   │
+                   ▼
+             Filtering <span class="han">过</span><span class="han">滤</span>
+                   │
+        ┌──────────┼──────────┐
+        ▼          ▼          ▼
+      Node A     Node B     Node C
+       4 GPU      8 GPU      2 GPU
+         ✗          ✓          ✗
+                   │
+                   ▼
+              Scoring <span class="han">打</span><span class="han">分</span>
+                   │
+                   ▼
+              <span class="han">选</span><span class="han">择</span> Node B
+                   │
+                   ▼
+              Binding <span class="han">绑</span><span class="han">定</span></samp>
+<p>Scheduler 会考虑：</p>
+<ul><li>CPU、内存等资源请求。</li><li>GPU 等扩展资源。</li><li>节点标签。</li><li>NodeSelector。</li><li>NodeAffinity。</li><li>PodAffinity。</li><li>Taints 和 Tolerations。</li><li>存储拓扑和其他限制条件。</li></ul>
+<h4>思考题：为什么集群剩余 8 张 GPU，却无法启动一个 8 卡任务？</h4>
+<p>例如：</p>
+<samp class="sample">Node A：剩余 2 GPU
+Node B：剩余 2 GPU
+Node C：剩余 2 GPU
+Node D：剩余 2 GPU
+
+总计：8 GPU</samp>
+<p>如果你申请的是一个需要 8 张 GPU 的单 Pod，仍然无法调度。</p>
+<p>因为：</p>
+<p><strong>一个 Pod 必须完整运行在同一个 Node 上。</strong></p>
+<p>单个 Pod 不能把自己的 8 张 GPU 分散到四台机器。</p>
+<p>多机训练一般需要将训练任务拆分为多个 Pod，再配合分布式训练框架和调度机制。</p>
+<p>另一个容易误解的地方是，默认 Kubernetes 调度器主要依据已声明的资源请求以及节点可分配资源进行判断，GPU 的实时 <code>nvidia-smi</code> 利用率通常不会直接参与默认调度决策。</p>
+<h3>2.5 kube-controller-manager：维持集群期望状态</h3>
+<p><strong>重要程度：★★★★★</strong></p>
+<p>Controller Manager 中运行着多个不同职责的控制器。</p>
+<samp class="sample">kube-controller-manager
+│
+├── Deployment Controller
+├── ReplicaSet Controller
+├── Node Lifecycle Controller
+├── Job Controller
+├── Namespace Controller
+├── ServiceAccount Controller
+└── <span class="han">其</span><span class="han">他</span><span class="han">控</span><span class="han">制</span><span class="han">器</span></samp>
+<table><tr><th>控制器</th><th>职责</th></tr><tr><td>Deployment Controller</td><td>管理 ReplicaSet 和应用版本更新</td></tr><tr><td>ReplicaSet Controller</td><td>维持指定数量的 Pod</td></tr><tr><td>Node Lifecycle Controller</td><td>监控和处理节点状态变化</td></tr><tr><td>Job Controller</td><td>管理需要运行到完成的任务</td></tr><tr><td>Namespace Controller</td><td>管理命名空间删除等生命周期操作</td></tr></table>
+<p>这里需要重点理解 Deployment、ReplicaSet 和 Pod 的关系。</p>
+<samp class="sample">                Deployment
+                replicas=3
+                     │
+                     │ <span class="han">管</span><span class="han">理</span>
+                     ▼
+                 ReplicaSet
+                 replicas=3
+                     │
+          ┌──────────┼──────────┐
+          ▼          ▼          ▼
+        Pod 1      Pod 2      Pod 3</samp>
+<p>假设 Pod 2 被删除：</p>
+<samp class="sample">                 ReplicaSet
+                 replicas=3
+                     │
+          ┌──────────┼──────────┐
+          ▼          ▼          ▼
+        Pod 1       <span class="han">删</span><span class="han">除</span>       Pod 3
+                     │
+                     ▼
+              <span class="han">当</span><span class="han">前</span><span class="han">活</span><span class="han">跃</span><span class="han">副</span><span class="han">本</span><span class="han">只</span><span class="han">有</span> 2
+                     │
+                     ▼
+                 <span class="han">创</span><span class="han">建</span> Pod 4</samp>
+<p>最终：</p><samp class="sample">Pod 1    Running
+Pod 3    Running
+Pod 4    Running</samp>
+<p>后面我们会亲自验证这个过程。</p>
+<p>注意，新的 Pod 4 有自己的名字和 UID，原来 Pod 2 的本地临时数据也不会自然地跟随它恢复。</p>
+<h3>2.6 kubelet：每台机器上的管理代理</h3>
+<p><strong>重要程度：★★★★★</strong></p>
+<p>每一个 Kubernetes Node 上通常都有一个 kubelet 进程。</p>
+<p>可以将它理解成运行在每台服务器上的 Agent。</p>
+<samp class="sample">                 API Server
+                     │
+                     │ <span class="han">获</span><span class="han">取</span><span class="han">分</span><span class="han">配</span><span class="han">给</span><span class="han">本</span><span class="han">机</span><span class="han">的</span> Pod
+                     ▼
+┌───────────────────────────────────┐
+│             Node                  │
+│                                   │
+│           kubelet                 │
+│              │                    │
+│              │ CRI                │
+│              ▼                    │
+│          containerd               │
+│              │                    │
+│              ▼                    │
+│         Linux Container           │
+│                                   │
+└───────────────────────────────────┘</samp>
+<p>kubelet 主要负责：</p>
+<ol><li>监听分配给当前节点的 Pod。</li><li>协调准备存储卷。</li><li>请求容器运行时拉取镜像。</li><li>请求容器运行时创建和启动容器。</li><li>执行健康检查。</li><li>根据重启策略处理异常退出的容器。</li><li>向 API Server 汇报节点和 Pod 状态。</li></ol>
+<p>以后我们学习故障排查时，经常会使用：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>systemctl status kubelet
+
+journalctl -u kubelet -n 100
+
+journalctl -u kubelet -f</pre></div>
+<p>这些命令需要在运行 kubelet 的节点中执行。</p>
+<h4>kubelet 与 Scheduler 的区别</h4>
+<table><tr><th>组件</th><th>回答的问题</th></tr><tr><td>Scheduler</td><td>这个 Pod 应该放在哪台机器？</td></tr><tr><td>kubelet</td><td>分配到我这台机器的 Pod 如何运行？</td></tr><tr><td>Controller</td><td>集群应该维持多少个这样的 Pod？</td></tr></table>
+<p>这三个组件特别容易混淆，需要区分清楚。</p>
+<h3>2.7 Container Runtime：容器运行时</h3>
+<p>你已经熟悉 Docker，这部分可以重点关注它和 Kubernetes 的关系。</p>
+<samp class="sample">              Kubernetes
+                  │
+               kubelet
+                  │
+          CRI <span class="han">标</span><span class="han">准</span><span class="han">接</span><span class="han">口</span>
+                  │
+         ┌────────┴────────┐
+         ▼                 ▼
+     containerd          CRI-O
+         │                 │
+         ▼                 ▼
+        runc             runc
+         │                 │
+         └────────┬────────┘
+                  ▼
+             Linux Kernel</samp>
+<p>CRI 全称为 Container Runtime Interface，容器运行时接口。</p>
+<p>现代 Kubernetes 集群中很常见的运行时是 containerd。</p>
+<p>你可以继续用 Docker 构建镜像：</p>
+<samp class="sample">docker build -t inference:v1 .</samp>
+<p>将镜像推送到 Registry 后，由 Kubernetes 节点上的 containerd 拉取和运行。</p>
+<p>后面登录 Kubernetes 节点时，我们会经常用到：</p>
+<samp class="sample">crictl ps
+
+crictl ps -a
+
+crictl images
+
+crictl logs &lt;container-id&gt;</samp>
+<p>这些命令和你熟悉的 Docker 命令非常类似。</p>
+<h3>2.8 kube-proxy、CNI、CoreDNS：集群网络</h3>
+<p>第一天先建立基本概念，第四周会深入学习。</p>
+<p>假设我们部署了三个推理服务 Pod。</p>
+<samp class="sample">Pod A    10.244.1.10:8080
+Pod B    10.244.2.11:8080
+Pod C    10.244.3.12:8080</samp>
+<p>Pod 可能随时被删除、替换，IP 也可能变化。</p>
+<p>因此，使用 Service 为这些后端提供一个稳定的访问入口。</p>
+<samp class="sample">                Client Pod
+                     │
+                     │ inference.default.svc.cluster.local
+                     ▼
+                  CoreDNS
+                     │
+                     │ <span class="han">返</span><span class="han">回</span> Service IP
+                     ▼
+             Service 10.96.0.100
+                     │
+              <span class="han">转</span><span class="han">发</span><span class="han">规</span><span class="han">则</span> / <span class="han">负</span><span class="han">载</span><span class="han">分</span><span class="han">配</span>
+                     │
+          ┌──────────┼──────────┐
+          ▼          ▼          ▼
+        Pod A      Pod B      Pod C</samp>
+<p>三个组件的职责：</p>
+<table><tr><th>组件</th><th>作用</th></tr><tr><td>CNI</td><td>给 Pod 配置网络，支持 Pod 间通信</td></tr><tr><td>CoreDNS</td><td>将 Service 域名解析为对应地址</td></tr><tr><td>kube-proxy</td><td>根据 Service 和 EndpointSlice 等资源配置网络转发规则</td></tr></table>
+<p>一些使用 eBPF 的网络方案可以替代 kube-proxy 的部分或全部职责，我们当前实验采用常规架构。</p></section>
+<section id="trace"><h2>第三部分：一次 Pod 创建的完整生命周期</h2>
+<p>这一部分非常重要。</p>
+<p>如果你能够完整讲清楚下面这个过程，就说明今天的架构知识基本掌握了。</p>
+<p>假设你执行：</p>
+<samp class="sample">kubectl create deployment nginx \
+  --image=nginx \
+  --replicas=2</samp>
+<p>内部发生了什么？</p>
+<samp class="sample">① kubectl
+     │
+     │ <span class="han">提</span><span class="han">交</span> Deployment
+     ▼
+② API Server ──────────────► etcd
+     │                      <span class="han">保</span><span class="han">存</span><span class="han">资</span><span class="han">源</span>
+     │
+     ▼
+③ Deployment Controller
+     │
+     │ <span class="han">创</span><span class="han">建</span> ReplicaSet
+     ▼
+④ ReplicaSet Controller
+     │
+     │ <span class="han">创</span><span class="han">建</span><span class="han">两</span><span class="han">个</span> Pod
+     ▼
+⑤ Scheduler
+     │
+     │ <span class="han">选</span><span class="han">择</span><span class="han">节</span><span class="han">点</span><span class="han">并</span><span class="han">绑</span><span class="han">定</span> Pod
+     ▼
+⑥ Node <span class="han">上</span><span class="han">的</span> kubelet
+     │
+     │ <span class="han">请</span><span class="han">求</span><span class="han">准</span><span class="han">备</span><span class="han">和</span><span class="han">启</span><span class="han">动</span><span class="han">容</span><span class="han">器</span>
+     ▼
+⑦ containerd
+     │
+     ├── <span class="han">拉</span><span class="han">取</span><span class="han">镜</span><span class="han">像</span>
+     ├── <span class="han">准</span><span class="han">备</span> Pod <span class="han">沙</span><span class="han">箱</span><span class="han">和</span><span class="han">网</span><span class="han">络</span>
+     └── <span class="han">创</span><span class="han">建</span><span class="han">容</span><span class="han">器</span>
+     │
+     ▼
+⑧ nginx <span class="han">开</span><span class="han">始</span><span class="han">运</span><span class="han">行</span>
+     │
+     ▼
+⑨ kubelet <span class="han">向</span> API Server <span class="han">汇</span><span class="han">报</span><span class="han">状</span><span class="han">态</span></samp>
+<p>这是逻辑上的执行顺序。实际过程中，各控制器、Scheduler 和 kubelet 通过 API Server 监听和更新资源，彼此异步协作。</p>
+<h3>各阶段对应的现象</h3>
+<table><tr><th>观察到的现象</th><th>优先关注的组件</th></tr>
+<tr><td>无法执行 kubectl</td><td>API Server、网络、kubeconfig、权限</td></tr>
+<tr><td>Deployment 存在但没有 ReplicaSet</td><td>Deployment Controller</td></tr>
+<tr><td>ReplicaSet 存在但没有 Pod</td><td>ReplicaSet Controller、配额、准入机制</td></tr>
+<tr><td>Pod Pending 且未分配节点</td><td>Scheduler、节点资源、调度限制</td></tr>
+<tr><td>Pod ContainerCreating</td><td>kubelet、存储、CNI、运行时</td></tr>
+<tr><td>Pod ImagePullBackOff</td><td>镜像仓库、镜像名称、认证、网络</td></tr>
+<tr><td>Pod CrashLoopBackOff</td><td>应用进程、配置、健康检查</td></tr>
+<tr><td>Pod Running 但无法访问</td><td>应用监听、Service、网络、DNS</td></tr></table>
+<p>这张表在第五周学习故障排查时非常有用。</p></section>
+<section id="setup-day1"><h2>第四部分：搭建本地 Kubernetes 实验环境</h2>
+<p>现在开始动手。</p>
+<h3>4.1 你的电脑环境</h3>
+<p>原回答中检查到的机器配置如下，供你对照。</p>
+<table><tr><th>项目</th><th>当时的情况</th></tr><tr><td>操作系统</td><td>Ubuntu 22.04.2 LTS</td></tr><tr><td>CPU</td><td>8 个逻辑核心</td></tr><tr><td>内存</td><td>15 GiB</td></tr><tr><td>检查时可用内存</td><td>约 3.4 GiB</td></tr><tr><td>剩余磁盘</td><td>139 GB</td></tr><tr><td>Docker</td><td>24.0.5，已安装</td></tr><tr><td>kind</td><td>v0.33.0，已下载并校验</td></tr><tr><td>kubectl</td><td>v1.37.4，已下载并校验</td></tr><tr><td>Kubernetes 集群</td><td>等待启动</td></tr></table>
+<p>考虑到目前可用内存，我选择先搭建一个单节点 kind 集群，足够完成第一阶段的大部分练习。</p>
+<h3>4.2 kind 是什么？</h3>
+<p>kind 的全称为 Kubernetes IN Docker。</p>
+<p>它可以使用 Docker 容器模拟 Kubernetes 节点。</p>
+<p>我们今天要搭建的结构如下：</p>
+<samp class="sample"><span class="han">你</span><span class="han">的</span> Ubuntu <span class="han">电</span><span class="han">脑</span>
+│
+├── kubectl
+│
+├── kind
+│
+└── Docker Engine
+    │
+    └── cka-day1-control-plane <span class="han">容</span><span class="han">器</span>
+        │
+        ├── kube-apiserver
+        ├── etcd
+        ├── kube-scheduler
+        ├── kube-controller-manager
+        │
+        ├── kubelet
+        ├── containerd
+        ├── kube-proxy
+        ├── CoreDNS
+        │
+        └── <span class="han">你</span><span class="han">自</span><span class="han">己</span><span class="han">创</span><span class="han">建</span><span class="han">的</span> Pod</samp>
+<p>这个节点同时承担控制平面和工作节点的职责。</p>
+<p>第三周学习 kubeadm 集群部署时，我们再使用独立虚拟机进行多节点练习。</p>
+<p>参考：<a href="https://kind.sigs.k8s.io/docs/user/quick-start/">kind 官方快速入门</a>。</p>
+<h3>4.3 启动 Kubernetes 集群</h3>
+<p><strong>现在请你打开 Ubuntu 普通终端，快捷键 Ctrl + Alt + T。</strong></p>
+<div class="call">仓库版说明：原答的 <code>bash outputs/start.sh</code> 依赖当时的临时工作目录。下面直接用 kind 实现相同的启动过程。如未安装工具或无法访问 Docker，请先完成<a href="../index.html#setup" target="_blank" rel="noopener">首页的工具安装与权限准备</a>，在首页创建 cka-lab 之前回到这里。若已经使用 cka-lab，请直接按<a href="lab.html">独立实验手册</a>操作，避免同时运行两套集群。</div>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>mkdir -p &quot;$HOME/.cka42&quot;
+export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/cka-day1.conf&quot;
+export KIND_EXPERIMENTAL_PROVIDER=docker
+docker context show
+docker info --format &#x27;{{.ServerVersion}}&#x27;
+kind get clusters</pre></div>
+<p>确认连接的是本机 Docker，命令正常返回。列表中没有 cka-day1 时，执行：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kind create cluster --name cka-day1 --kubeconfig &quot;$KUBECONFIG&quot; --wait 180s</pre></div>
+<p>如果已有 cka-day1，跳过创建，用 <code>kind export kubeconfig --name cka-day1 --kubeconfig "$KUBECONFIG"</code> 导出已有集群的配置。</p>
+<p>第一次拉取镜像可能需要几分钟。</p>
+<p>预期看到类似输出：</p>
+<samp class="sample">Creating cluster "cka-day1" ...
+ ✓ Ensuring node image
+ ✓ Preparing nodes
+ ✓ Writing configuration
+ ✓ Starting control-plane
+ ✓ Installing CNI
+ ✓ Installing StorageClass
+ ✓ Waiting for control-plane to be ready
+
+Set kubectl context to "kind-cka-day1"</samp>
+<h3>4.4 配置 kubectl</h3>
+<p>集群启动成功后，在同一个终端执行：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>export PATH=&quot;$HOME/.cka42/bin:$PATH&quot;
+export KUBECONFIG=&quot;$HOME/.cka42/cka-day1.conf&quot;</pre></div>
+<p>然后检查：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl version
+kubectl config current-context</pre></div>
+<p>预期当前上下文：</p>
+<samp class="sample">kind-cka-day1</samp>
+<p>确认一致后，接下来：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get nodes -o wide</pre></div>
+<p>预期看到类似：</p>
+<samp class="sample">NAME                     STATUS   ROLES           VERSION
+cka-day1-control-plane   Ready    control-plane   v1.37.0</samp>
+<p>恭喜，这一步成功就意味着你已经拥有一个属于自己的 Kubernetes 集群了。</p>
+<p>注意，每次新开终端需要重新执行上述两个 <code>export</code> 命令。</p></section>
+<section id="observe"><h2>第五部分：观察真实的 Kubernetes 架构</h2>
+<h3>实验一：找到刚才学习的组件</h3>
+<p>执行：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get pods -A</pre></div>
+<p><code>-A</code> 表示查看所有 Namespace 中的 Pod。</p>
+<p>你应该能看到类似下面的组件，具体后缀会有所不同：</p>
+<samp class="sample">NAMESPACE    NAME
+kube-system  coredns-xxxxxxxx-xxxxx
+kube-system  coredns-xxxxxxxx-xxxxx
+kube-system  etcd-cka-day1-control-plane
+kube-system  kindnet-xxxxx
+kube-system  kube-apiserver-cka-day1-control-plane
+kube-system  kube-controller-manager-cka-day1-control-plane
+kube-system  kube-proxy-xxxxx
+kube-system  kube-scheduler-cka-day1-control-plane</samp>
+<p>试着根据刚才学习的知识逐个辨认它们。</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get pods -n kube-system -o wide</pre></div>
+<h4>为什么 API Server、etcd、Scheduler 也是 Pod？</h4>
+<p>在这种 kubeadm 搭建的集群中，控制平面组件通常以 <strong>Static Pod（静态 Pod）</strong> 的方式运行。</p>
+<p>kubelet 会读取节点本地目录：</p>
+<samp class="sample">/etc/kubernetes/manifests/</samp>
+<p>其中包含：</p>
+<samp class="sample">etcd.yaml
+kube-apiserver.yaml
+kube-controller-manager.yaml
+kube-scheduler.yaml</samp>
+<p>这就解决了一个有趣的问题：</p>
+<div class="call">Kubernetes 自己都还没启动，谁来启动 Kubernetes 的控制组件？</div>
+<p>答案是节点上的 kubelet 根据本地静态 Pod 清单启动这些组件。</p>
+<h3>实验二：进入 Kubernetes 节点内部</h3>
+<p>由于我们使用 kind，节点本身是一个 Docker 容器。</p>
+<p>在普通终端执行（使用首页的 Docker 临时授权时，下面两条命令去掉 sudo）：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>sudo docker ps</pre></div>
+<p>找到：</p><samp class="sample">cka-day1-control-plane</samp>
+<p>进入这个节点：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>sudo docker exec -it cka-day1-control-plane bash</pre></div>
+<p>现在你进入了 Kubernetes 节点内部。</p>
+<p>查看控制平面配置：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>ls -lh /etc/kubernetes/manifests/</pre></div>
+<p>查看 kubelet：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>systemctl status kubelet --no-pager</pre></div>
+<p>查看 containerd：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>systemctl status containerd --no-pager</pre></div>
+<p>查看运行中的容器：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>crictl ps</pre></div>
+<p>最后退出节点：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>exit</pre></div>
+<p>这个实验可以帮助你理解：</p>
+<samp class="sample"><span class="han">宿</span><span class="han">主</span><span class="han">机</span> Docker
+    │
+    └── Kubernetes Node <span class="han">容</span><span class="han">器</span>
+            │
+            └── containerd
+                    │
+                    ├── etcd <span class="han">容</span><span class="han">器</span>
+                    ├── API Server <span class="han">容</span><span class="han">器</span>
+                    └── <span class="han">应</span><span class="han">用</span><span class="han">容</span><span class="han">器</span></samp></section>
+<section id="deploy"><h2>第六部分：部署你的第一个 Kubernetes 应用</h2>
+<h3>实验三：创建一个 Deployment</h3>
+<p>确认已经退出节点，回到 Ubuntu 宿主机。</p>
+<p>首先创建一个专门用于今天学习的 Namespace：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl create namespace day1</pre></div>
+<p>然后部署 nginx：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl create deployment web \
+  --image=nginx:stable-alpine \
+  --replicas=2 \
+  -n day1</pre></div>
+<p>查看 Deployment：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get deployment -n day1</pre></div>
+<p>查看 ReplicaSet：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get rs -n day1</pre></div>
+<p>查看 Pod：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get pods -n day1 -o wide</pre></div>
+<p>也可以一次查看：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get deploy,rs,pods -n day1</pre></div>
+<p>预期结果类似：</p>
+<samp class="sample">NAME                  READY   UP-TO-DATE   AVAILABLE
+deployment.apps/web   2/2     2            2
+
+NAME                             DESIRED   CURRENT   READY
+replicaset.apps/web-7d8f6b9c45   2         2         2
+
+NAME                       READY   STATUS    RESTARTS
+pod/web-7d8f6b9c45-a1b2c   1/1     Running   0
+pod/web-7d8f6b9c45-d3e4f   1/1     Running   0</samp>
+<p>观察名字之间的关系：</p>
+<samp class="sample">web
+ │
+ └── web-7d8f6b9c45
+      │
+      ├── web-7d8f6b9c45-a1b2c
+      └── web-7d8f6b9c45-d3e4f</samp>
+<p>这正好对应刚才讲的：</p>
+<samp class="sample">Deployment → ReplicaSet → Pod</samp>
+<h3>实验四：查看 Pod 是如何创建的</h3>
+<p>执行：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl describe pods -n day1</pre></div>
+<p>重点查看最下面的 <code>Events</code>。</p>
+<p>你可能会看到类似：</p>
+<samp class="sample">Events:
+  Type    Reason     From               Message
+  ----    ------     ----               -------
+  Normal  Scheduled  default-scheduler  Successfully assigned...
+  Normal  Pulling    kubelet            Pulling image...
+  Normal  Pulled     kubelet            Successfully pulled image...
+  Normal  Created    kubelet            Created container...
+  Normal  Started    kubelet            Started container...</samp>
+<p>现在，把它和第三部分的知识对应起来。</p>
+<table><tr><th>Event</th><th>谁执行的</th><th>什么含义</th></tr>
+<tr><td>Scheduled</td><td>Scheduler</td><td>已经完成节点选择</td></tr>
+<tr><td>Pulling</td><td>kubelet 发起</td><td>开始拉取镜像</td></tr>
+<tr><td>Pulled</td><td>kubelet 上报</td><td>镜像准备完成</td></tr>
+<tr><td>Created</td><td>kubelet 上报</td><td>容器已创建</td></tr>
+<tr><td>Started</td><td>kubelet 上报</td><td>容器已启动</td></tr></table>
+<p>以后遇到一个运行异常的 Pod，<code>kubectl describe pod</code> 是你最常用的排查命令之一。</p>
+<h3>实验五：验证 Kubernetes 的自愈能力</h3>
+<p>这是今天最值得动手做的实验。</p>
+<p>首先查看两个 Pod：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get pods -n day1</pre></div>
+<p>然后删除其中一个。</p>
+<p>下面的命令会自动选择一个 <code>web</code> Pod：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>POD=$(kubectl get pods -n day1 -l app=web \
+  -o jsonpath=&#x27;{.items[0].metadata.name}&#x27;)
+
+echo &quot;$POD&quot;</pre></div>
+<p>删除：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl delete pod &quot;$POD&quot; -n day1 --wait=false</pre></div>
+<p>持续观察：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get pods -n day1 -w</pre></div>
+<p>你可能会看到：</p>
+<samp class="sample">web-xxxxx-a1b2c    Terminating
+web-xxxxx-d3e4f    Running
+web-xxxxx-g5h6i    Pending
+web-xxxxx-g5h6i    ContainerCreating
+web-xxxxx-g5h6i    Running</samp>
+<p>按 <code>Ctrl + C</code> 停止观察。</p>
+<p>现在思考三个问题：</p>
+<ol><li>为什么删除了一个 Pod，最终还是两个？</li><li>为什么新创建的 Pod 名字发生了变化？</li><li>到底是 Scheduler、kubelet 还是 Controller 创建了新的 Pod？</li></ol>
+<p>答案：</p>
+<ul><li>Deployment 声明了两个期望副本。</li><li>ReplicaSet Controller 发现活跃副本数量不足，创建了新的 Pod 对象。</li><li>Scheduler 为新 Pod 分配节点。</li><li>kubelet 请求 containerd 启动容器。</li></ul>
+<h3>实验六：改变期望状态</h3>
+<p>刚才我们直接删除了一个 Pod。</p>
+<p>现在换一种方式，将期望副本数改成 1：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl scale deployment web \
+  --replicas=1 \
+  -n day1</pre></div>
+<p>查看：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get pods -n day1</pre></div>
+<p>这一次，最终应该只剩下一个 Pod。</p>
+<p>再扩展到 3 个：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl scale deployment web \
+  --replicas=3 \
+  -n day1</pre></div>
+<p>查看：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl get deploy,rs,pods -n day1</pre></div>
+<p>对比这两个操作：</p>
+<table><tr><th>操作</th><th>期望状态</th><th>最终结果</th></tr><tr><td>初始部署</td><td>2</td><td>2</td></tr><tr><td>删除一个 Pod</td><td>2</td><td>2</td></tr><tr><td>scale 到 1</td><td>1</td><td>1</td></tr><tr><td>scale 到 3</td><td>3</td><td>3</td></tr></table>
+<p>这就是 Kubernetes 声明式管理与控制循环的实际表现。</p>
+<h3>实验七：访问你部署的网页</h3>
+<p>执行：</p>
+<div class="terminal"><div class="row">BASH <button class="copy">复制命令</button></div><pre>kubectl port-forward deployment/web \
+  18080:80 \
+  -n day1</pre></div>
+<p>保持命令运行，然后打开浏览器：</p>
+<p><a href="http://127.0.0.1:18080/"><strong>http://127.0.0.1:18080</strong></a></p>
+<p>如果一切正常，你会看到：</p>
+<div class="call">Welcome to nginx!</div>
+<p>这说明你已经成功在 Kubernetes 中部署并访问了一个应用。</p>
+<p>这里使用的是临时端口转发，直接访问一个选中的 Pod。后面我们会学习如何使用 Service 和 Gateway 对外提供正式的访问入口。</p></section>
+<section><h2>第七部分：今日必须记住的命令</h2>
+<p>今天不用背太多命令，先掌握下面这些。</p>
+<table><tr><th>命令</th><th>功能</th></tr>
+<tr><td><code>kubectl get nodes</code></td><td>查看节点</td></tr>
+<tr><td><code>kubectl get pods -A</code></td><td>查看所有 Pod</td></tr>
+<tr><td><code>kubectl get pods -o wide</code></td><td>查看 Pod 详细分布</td></tr>
+<tr><td><code>kubectl get ns</code></td><td>查看 Namespace</td></tr>
+<tr><td><code>kubectl get deploy</code></td><td>查看 Deployment</td></tr>
+<tr><td><code>kubectl get rs</code></td><td>查看 ReplicaSet</td></tr>
+<tr><td><code>kubectl describe pod NAME</code></td><td>查看 Pod 详细信息</td></tr>
+<tr><td><code>kubectl get events</code></td><td>查看事件</td></tr>
+<tr><td><code>kubectl delete pod NAME</code></td><td>删除 Pod</td></tr>
+<tr><td><code>kubectl scale deployment NAME --replicas=3</code></td><td>调整副本数量</td></tr></table>
+<p>针对今天的实验资源，记得加上 <code>-n day1</code>。</p></section>
+<section id="quiz"><h2>第八部分：Day 1 课后测试</h2>
+<p>建议你先尝试自己回答，我会根据你的回答判断是否需要补充相关知识。</p>
+<h3>Q1. 架构理解</h3>
+<p>当你执行：</p>
+<samp class="sample">kubectl get pods</samp>
+<p>kubectl 直接与哪个组件通信？</p>
+<ul><li>A. etcd</li><li>B. kubelet</li><li>C. kube-apiserver</li><li>D. Scheduler</li></ul>
+<h3>Q2. 调度理解</h3>
+<p>一个 Pod 需要 8 张 GPU，当前集群有两台机器，每台机器各剩余 4 张 GPU。</p>
+<p>这个 Pod 能否成功调度？为什么？</p>
+<h3>Q3. 自愈机制</h3>
+<p>一个 Deployment 声明了 3 个副本，你手动删除其中一个 Pod。</p>
+<p>哪个组件负责创建新的 Pod？哪个组件决定它运行在哪个节点？</p>
+<h3>Q4. 故障排查</h3>
+<p>如果 Kubernetes 的 API Server 突然停止工作，之前已经运行的训练任务是否会立即停止？为什么？</p>
+<h3>Q5. 进阶思考</h3>
+<p>下面两种情况有什么区别？</p>
+<samp class="sample">情况 A：
+Pod 内部的应用程序崩溃，
+kubelet 根据重启策略重新启动容器。
+
+情况 B：
+用户删除了整个 Pod，
+ReplicaSet Controller 创建了一个新的 Pod。</samp>
+<p>它们的 Pod 名字、UID、RESTARTS 分别会如何变化？</p>
+<label>我的课后答案<textarea aria-label="我的课后答案" data-save="answers" placeholder="先合上资料，用自己的话写下来…"></textarea></label>
+<details><summary>之前保存的学习笔记</summary><label>我的第一版解释<textarea aria-label="我的第一版解释" data-save="predict" placeholder="先合上资料，用自己的话写下来…"></textarea></label><label>我还讲不清哪一步？准备用什么现象验证？<textarea aria-label="我还讲不清哪一步？准备用什么现象验证？" data-save="gap" placeholder="先合上资料，用自己的话写下来…"></textarea></label></details>
+<p><label><input type="checkbox" data-save="done"> 我已完成 Day 1 的学习和实验</label></p>
+</section>
 <p id="notice" class="tip"></p></main><footer><a href="../index.html">课程总览</a><button id="export" class="ghost">导出本页笔记</button><a href="../day02/tutorial.html">下一天 →</a></footer></body></html>

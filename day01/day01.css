@@ -8,14 +8,13 @@ td,th{padding:11px 12px;text-align:left;border-bottom:1px solid var(--line);vert
 th{background:#e8f2ea}td:first-child{font-weight:650;color:#155347;min-width:96px}
 .rows,.twins,.trio{display:grid;gap:12px;margin:16px 0}.twins{grid-template-columns:repeat(2,minmax(0,1fr))}.trio{grid-template-columns:repeat(3,minmax(0,1fr))}
 .twins>div,.trio>div{background:#eff4ef;border-radius:12px;padding:15px}.twins p,.trio p{font-size:15px;margin:4px 0}
-.arch{background:#103d35;padding:22px;border-radius:18px;color:#f2f9f2;text-align:center;line-height:1.55}
-.arch small{color:#bce3cf}.arch .trio,.arch .twins{margin:10px 0}.arch .trio div,.arch .twins div{background:#ffffff13;border:1px solid #ffffff25;padding:14px 8px}
-.arch a{display:block;color:#dcfa97;font-weight:700;text-decoration:none}.arch .hub{background:#dafa93;color:#12332f;border-radius:9px;padding:10px;margin:8px auto}.arch .hub a{color:inherit}
-.arch em{display:block;margin:10px auto;font-size:14px;font-style:normal}.arch .node{border:1px dashed #bce3cf;border-radius:12px;padding:12px}
-.sim{padding:20px;border-radius:15px;border:1px solid #bdcfbd;background:#f6f9f3}.sim .row{justify-content:flex-start}.sim p{margin:10px 0}.sim button:disabled{opacity:.42;cursor:default}
-.sim output{display:block;margin:12px 0;padding:10px;background:#fff;border-radius:10px}
-#pods{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}.pod{padding:10px 16px;background:#d3efd9;font:700 14px/1.7 monospace;border-radius:9px;border:1px solid #9ccab8}.pod.waiting{background:#fff2cf;border-color:#e2b968}
 .sample{display:block;white-space:pre;overflow:auto;font:14px/1.8 ui-monospace,monospace;border:1px solid var(--line);border-radius:10px;padding:14px;background:#f3f6f3;margin:10px 0}
 .timeline{padding-left:24px}.timeline li{padding:0 0 14px 7px}.timeline li::marker{font-weight:bold;color:var(--green)}
 .lesson summary{line-height:1.65}.lesson .call{border-radius:0 10px 10px 0}.lesson .terminal{max-width:100%}
 @media(max-width:620px){.twins,.trio{grid-template-columns:1fr}.arch{padding:12px}.arch .trio div{padding:8px}td,th{font-size:13px;padding:8px 5px}td:first-child{min-width:62px}.lesson table{table-layout:fixed}.lesson h2{font-size:22px}.sim{padding:12px}.lesson .hero p{font-size:16px}}
+body[data-part="tutorial"] .lesson h3{border-top:1px solid var(--line);padding-top:22px;font-size:21px}
+body[data-part="tutorial"] .lesson h4{font-size:17px;margin:22px 0 8px}
+body[data-part="tutorial"] .lesson p{margin:12px 0}
+body[data-part="tutorial"] .sample{white-space:pre;overflow-wrap:normal;word-break:normal;font-family:"DejaVu Sans Mono","Noto Sans Mono CJK SC",monospace;line-height:1.55}
+body[data-part="tutorial"] table td:first-child{font-weight:500}
+.sample .han{display:inline-block;width:2ch;text-align:center}

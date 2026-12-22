@@ -80,7 +80,7 @@ def page(path,title,body,n=0):
     prev=f'<a href="../day{n-1:02}/tutorial.html">← 前一天</a>' if n>1 else ''
     nxt=f'<a href="../day{n+1:02}/tutorial.html">下一天 →</a>' if 0<n<42 else ''
     export='<button id="export" class="ghost">导出本页笔记</button>' if n else ''
-    extra_head = '<link rel="stylesheet" href="day01.css"><script defer src="day01.js"></script>' if n == 1 else ''
+    extra_head = '<link rel="stylesheet" href="day01.css">' if n == 1 else ''
     path.parent.mkdir(exist_ok=True)
     path.write_text(f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} · CKA 42</title><link rel="stylesheet" href="{up}assets/style.css"><script defer src="{up}assets/app.js"></script>{extra_head}</head>
 <body data-day="{n}" data-part="{path.stem}">{nav}<main class="{'lesson' if n else 'home'}">{body}<p id="notice" class="tip"></p></main><footer>{prev}<a href="{up}index.html">课程总览</a>{export}{nxt}</footer></body></html>''')
@@ -117,6 +117,14 @@ k get pods'''
 def first_day(part):
     """读取第一天的长篇 HTML，复用已有的命令复制与笔记组件。"""
     html = (SRC / 'day01' / (part + '.html')).read_text()
+    # 为字符图中的汉字预留两个等宽字符，避免系统字体回退导致边框错位。
+    def align_diagram(match):
+        diagram = match[0]
+        if '│' not in diagram:
+            return diagram
+        return re.sub(r'[一-鿿]', r'<span class="han">\g<0></span>', diagram)
+    if part == 'tutorial':
+        html = re.sub(r'<samp class="sample">.*?</samp>', align_diagram, html, flags=re.S)
     html = re.sub(r'<bash>\n(.*?)\n</bash>', lambda m: code(m[1]), html, flags=re.S)
     return re.sub(r'<note key="(.*?)">(.*?)</note>', lambda m: note(m[1], m[2]), html)
 
@@ -161,6 +169,7 @@ def daily(n,s):
     folder=ROOT/f'day{n:02}'
     if n == 1:
         tutorial, content = first_day('tutorial'), first_day('lab')
+        title = 'Kubernetes 整体架构与本地环境搭建'
     page(folder/'tutorial.html',title,tutorial,n)
     page(folder/'lab.html','实验 · '+title,content,n)
     return f'<a class="card" data-n="{n}" href="day{n:02}/tutorial.html"><small>DAY {n:02} · {env} · {HOURS[w][(n-1)%7]} min</small><h3>{title}</h3><p>{question}</p><span>开始学习 →</span></a>'
